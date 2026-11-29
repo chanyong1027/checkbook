@@ -1,0 +1,42 @@
+name: CI Domestic Route
+
+# 국내 요청 경로 함수(infra/domestic-route)의 단위 시험(node --test). 의존성이 없어 설치 단계가 없다.
+# 시험은 127.0.0.1의 가짜 대상 서버만 쓰고 실제 사이트나 AWS에는 요청하지 않는다. 배포는 하지 않는다(deploy.ps1은 사람이 돌린다).
+on:
+  pull_request:
+    paths:
+      - 'infra/domestic-route/**'
+      - '.github/workflows/ci-domestic-route.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'infra/domestic-route/**'
+      - '.github/workflows/ci-domestic-route.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: infra/domestic-route
+    steps:
+      - name: 코드 체크아웃
+        uses: actions/checkout@v4
+
+      - name: Node 설정
+        uses: actions/setup-node@v4
+        with:
+          # Lambda 런타임 nodejs26.x와 같은 주 버전
+          node-version: '26'
+
+      - name: 시험
+        run: node --test
