@@ -78,16 +78,27 @@ try {
   Write-Host "계정 $account, 리전 $Region"
 
   if ($Resume) {
-    # 경보가 저절로 OK가 된 뒤에만 켠다. 차단 중에는 요청이 조절돼 호출 수에 안 잡히므로 경보는 1시간 안에 OK로 돌아온다.
+    # 경보가 OK일 때만 켠다(ALARM·INSUFFICIENT_DATA·경보 없음이면 켜지 않음 — 경보가 없거나 판정 전이면 차단이 걸린다는 보장이 없다).
+    # 차단 중에는 요청이 조절돼 호출 수에 안 잡혀 경보가 저절로 OK가 된다. 다만 데이터가 비면 앞의 값을 더 오래 볼 수 있어 시간은 장담하지 않는다.
     # 경보를 손으로 OK로 바꾸지 않는다 — 그 명령이 중간에 실패하면(로그인 만료 등) "ALARM인데 예약 6"이 남아 다시 차단되지 않는다
     $state = Get-AlarmState
-    if ($state -eq 'ALARM') {
-      Write-Warning '경보가 아직 ALARM — 켜지 않는다. 차단 뒤 호출이 멈추면 1시간 안에 OK로 돌아온다. 그때 다시 -Resume'
+    if ($state -ne 'OK') {
+      Write-Warning "경보가 OK가 아니다($state) — 켜지 않는다. aws cloudwatch describe-alarms --alarm-names $Name-invocations 로 OK가 된 것을 본 뒤 다시 -Resume"
       return
     }
     Invoke-Aws lambda put-function-concurrency --function-name $Name --reserved-concurrent-executions $ReservedConcurrency | Out-Null
-    # 올리는 사이 경보가 다시 울렸으면 여기서 0으로
-    $check = Confirm-Guard
+    # 올리는 사이 경보가 다시 울렸으면 여기서 0으로. 확인 자체가 실패하면(로그인 만료·네트워크) 0으로 되돌린다 — 확인 못 한 6을 남기지 않는다
+    try {
+      $check = Confirm-Guard
+    } catch {
+      try {
+        Invoke-Aws lambda put-function-concurrency --function-name $Name --reserved-concurrent-executions 0 | Out-Null
+        Write-Warning '켠 뒤 경보를 확인하지 못해 다시 0으로 막았다. 로그인을 확인하고 다시 -Resume'
+      } catch {
+        Write-Warning "켠 뒤 확인도, 0으로 되돌리기도 실패했다 — 콘솔에서 Lambda $Name → 구성 → 동시성 → 예약 0으로 직접 막는다"
+      }
+      throw
+    }
     Write-Host "경보 $($check.State), 예약 동시 실행 $($check.Reserved)"
     return
   }
@@ -244,9 +255,16 @@ try {
   # 같은 이름의 옛 권한이 다른 경보를 가리키면 "이미 있음"으로 넘어갔을 수 있다 → 함수 주소를 열기 전에 멈춘다
   $policy = (Invoke-Aws lambda get-policy --function-name $StopName).Policy | ConvertFrom-Json
   $grant = $policy.Statement | Where-Object { $_.Sid -eq 'AlarmAction' }
-  $grantText = $grant | ConvertTo-Json -Depth 10 -Compress
+  # 조건 값은 연산자(ArnLike·StringEquals 등) 아래에 있다 — 연산자와 상관없이 키로 모아 정확히 비교한다(부분 문자열이면 "-old" 같은 이름도 통과)
+  $conditionValues = @{}
+  if ($grant -and $grant.Condition) {
+    foreach ($operator in $grant.Condition.PSObject.Properties) {
+      foreach ($entry in $operator.Value.PSObject.Properties) { $conditionValues[$entry.Name] = [string]$entry.Value }
+    }
+  }
   if (-not $grant -or $grant.Effect -ne 'Allow' -or $grant.Principal.Service -ne 'lambda.alarms.cloudwatch.amazonaws.com' `
-      -or $grant.Action -ne 'lambda:InvokeFunction' -or -not $grantText.Contains($alarmArn) -or -not $grantText.Contains($account)) {
+      -or $grant.Action -ne 'lambda:InvokeFunction' `
+      -or -not ($conditionValues['AWS:SourceArn'] -ceq $alarmArn) -or -not ($conditionValues['AWS:SourceAccount'] -ceq $account)) {
     throw "$StopName 의 AlarmAction 권한이 기대와 다르다(경보 $alarmArn). aws lambda remove-permission --function-name $StopName --statement-id AlarmAction 뒤 다시 돌린다"
   }
   Write-Host '경보 준비: 호출 수(자동 차단), 비밀 불일치'

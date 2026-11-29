@@ -36,12 +36,12 @@
 3. 함수 주소는 **처음 만들 때만 클립보드로** 넘긴다(화면에 안 나옴) → 서버 `.env`의 `DOMESTIC_ROUTE_URL`. 다시 돌릴 때는 주소를 찍지 않는다(잊었으면 `aws lambda get-function-url-config --function-name domestic-route`). 주소와 비밀 모두 커밋하지 않는다
 
 ## 첫 배포 뒤 확인 (AWS에서만 볼 수 있는 것)
-시험(`node --test`)으로 못 보는 두 가지를 한 번 직접 본다. `$url = aws lambda get-function-url-config --function-name domestic-route --query FunctionUrl --output text --profile <프로필>`(이 창 밖에 남기지 않는다).
+시험(`node --test`)으로 못 보는 두 가지를 한 번 직접 본다. 아래 `aws` 명령은 모두 배포한 리전·프로필로 친다(`--region ap-northeast-2 --profile <프로필>` — 기본 리전이 다르면 서울의 함수·경보를 못 찾는다). `$url = aws lambda get-function-url-config --function-name domestic-route --query FunctionUrl --output text --profile <프로필>`(이 창 밖에 남기지 않는다).
 1. **비밀 불일치가 지표로 남는가**: `Invoke-WebRequest -Uri $url -Headers @{ 'x-route-key' = 'wrong' } -SkipHttpErrorCheck`(PowerShell 7) 또는 `try { Invoke-WebRequest -Uri $url -Headers @{ 'x-route-key' = 'wrong' } } catch { $_.Exception.Response.StatusCode }`(5.1) → 403. 몇 분 뒤 `aws cloudwatch list-metrics --namespace DomesticRoute`에 `Forbidden`이 보여야 한다(안 보이면 비밀 불일치 경보가 영원히 안 울린다). 경보 메일이 한 번 온다
 2. **자동 차단이 걸리고, 다시 배포해도 유지되는가**: `aws cloudwatch set-alarm-state --alarm-name domestic-route-invocations --state-value ALARM --state-reason drill` → 1분 안에 `aws lambda get-function-concurrency --function-name domestic-route`가 `0` → `.\deploy.ps1 -AlertEmail <메일>`을 다시 돌려도 `0`이고 경고가 나온다 → 경보가 다음 평가(몇 분)에 저절로 OK가 된 뒤 `-Resume`으로 6(ALARM이면 `-Resume`이 켜지 않는다)
 
 ## 자동 차단 뒤 다시 켜기
-원인(호출 급증)을 먼저 확인한 뒤 `.\deploy.ps1 -AlertEmail <메일> -Resume`. **경보가 OK일 때만** 예약 동시 실행을 6으로 올린다. 차단 중에는 요청이 조절돼 호출 수에 안 잡히므로 경보는 1시간 안에 저절로 OK가 된다 — 그 전이면 켜지 않고 기다리라고 알린다. 경보를 손으로 OK로 바꾸지 않는다(그 명령이 중간에 실패하면 "ALARM인데 예약 6"이 남아 다시 차단되지 않음).
+원인(호출 급증)을 먼저 확인한 뒤 `.\deploy.ps1 -AlertEmail <메일> -Resume`. **경보가 OK일 때만** 예약 동시 실행을 6으로 올린다(ALARM·INSUFFICIENT_DATA·경보 없음이면 켜지 않음). 차단 중에는 요청이 조절돼 호출 수에 안 잡혀 경보가 저절로 OK가 되지만, 데이터가 비면 앞의 값을 더 오래 볼 수 있어 시간은 장담하지 않는다 — `describe-alarms`로 OK를 본 뒤 켠다. 켠 뒤 확인이 실패하면 다시 0으로 막는다. 경보를 손으로 OK로 바꾸지 않는다(그 명령이 중간에 실패하면 "ALARM인데 예약 6"이 남아 다시 차단되지 않음).
 
 배포·다시 켜기 모두 끝에 "경보는 ALARM인데 예약이 0이 아님"(차단 함수 실패, 실행이 겹침)을 확인해 그렇다면 직접 0으로 막는다.
 

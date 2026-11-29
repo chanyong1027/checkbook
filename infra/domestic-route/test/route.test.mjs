@@ -209,6 +209,17 @@ test('남은 마감이 응답 여유 이하이면 도서관에 보내지 않고 
   assert.equal(seen.length, 0)
 })
 
+// CodeRabbit(#104) 인수 시험: 소수 마감이면 AbortSignal.timeout이 정수만 받아 RangeError로 함수가 죽었다
+test('마감이 소수여도 정수 밀리초로 바꿔 요청하고, 1ms도 안 남으면 보내지 않는다', async () => {
+  const { handler } = make()
+  const ok = await handler(event(SEARCH(), { deadline: '1000.5' }))
+  assert.equal(ok.headers['x-route-upstream-status'], '200')
+  assert.equal(seen.length, 1)
+  const skipped = await handler(event(SEARCH(), { deadline: '300.5' }))
+  assert.equal(skipped.headers['x-route-upstream-error'], 'timeout')
+  assert.equal(seen.length, 1)
+})
+
 test('마감 헤더가 없을 때만 기본값을 쓴다(빈 값도 없음으로 본다)', async () => {
   const { handler } = make()
   for (const deadline of [undefined, '']) {

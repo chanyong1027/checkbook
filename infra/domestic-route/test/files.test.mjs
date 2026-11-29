@@ -15,7 +15,9 @@ test('deploy.ps1은 BOM 있는 UTF-8이다(Windows PowerShell 5.1은 BOM이 없�
 const deploy = () => readFileSync(new URL('deploy.ps1', here), 'utf8')
 
 test('deploy.ps1은 자동 차단(차단 함수 권한·두 경보)을 다 만든 뒤에 함수 주소를 연다', () => {
-  const text = deploy()
+  // -Resume 분기는 주소를 열기 전에 끝나므로 빼고, 일반 배포 경로에서만 본다(CodeRabbit #104: Resume의 예약 명령이 대신 잡혀 통과했음)
+  const full = deploy()
+  const text = full.slice(full.indexOf('# 0. 예약할 자리'))
   const at = (needle) => {
     const i = text.indexOf(needle)
     assert.ok(i >= 0, needle)
@@ -41,13 +43,17 @@ test('deploy.ps1은 계정 총한도가 아니라 남은 미예약 용량으로 
 // 외부 검증 2차(11-29) 인수 시험
 const code = () => deploy().split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n')
 
-test('deploy.ps1은 경보 상태를 손으로 바꾸지 않는다(-Resume은 경보가 저절로 OK가 된 뒤에만 켠다)', () => {
+test('deploy.ps1은 경보 상태를 손으로 바꾸지 않는다(-Resume은 경보가 OK일 때만 켠다)', () => {
   // 손으로 OK로 바꾸는 명령이 중간에 실패하면 "ALARM인데 예약 6"이 남아 다시 차단되지 않는다
   assert.doesNotMatch(code(), /set-alarm-state/)
-  const resume = code().slice(code().indexOf('if ($Resume)'))
-  const refuse = resume.indexOf("-eq 'ALARM'")
+  const resume = code().slice(code().indexOf('if ($Resume)'), code().indexOf('# 0. 예약할 자리'))
+  // ALARM만 거르면 INSUFFICIENT_DATA·경보 없음에서도 켠다(CodeRabbit #104) → OK가 아니면 멈춘다
+  const refuse = resume.indexOf("-ne 'OK'")
   const raise = resume.indexOf('--reserved-concurrent-executions $ReservedConcurrency')
-  assert.ok(refuse >= 0 && raise >= 0 && refuse < raise, 'ALARM이면 올리기 전에 멈춰야 한다')
+  assert.ok(refuse >= 0 && raise >= 0 && refuse < raise, 'OK가 아니면 올리기 전에 멈춰야 한다')
+  // 올린 뒤 확인이 실패하면 0으로 되돌리는 길이 있어야 한다
+  const after = resume.slice(raise)
+  assert.match(after, /catch[\s\S]*--reserved-concurrent-executions 0/)
 })
 
 test('deploy.ps1은 "이미 있음" 말고는 권한 충돌을 삼키지 않고, 차단 권한을 확인한 뒤 함수 주소를 연다', () => {
@@ -59,9 +65,22 @@ test('deploy.ps1은 "이미 있음" 말고는 권한 충돌을 삼키지 않고,
   assert.ok(verify < text.indexOf('create-function-url-config'), '확인은 함수 주소를 열기 전에')
 })
 
-test('deploy.ps1은 비밀이 든 환경변수 파일을 쓰자마자 지운다', () => {
+test('deploy.ps1은 비밀이 든 환경변수 파일을 만들기·고치기 갈래 모두에서 쓰자마자 지운다', () => {
   const setFunction = code().slice(code().indexOf('function Set-Function'), code().indexOf("Set-Function $Name 'index.handler'"))
-  assert.match(setFunction, /Remove-Item[^\n]*\$envPath/)
+  const [update, create] = setFunction.split('} else {')
+  for (const [name, part] of [['고치기', update], ['만들기', create]]) {
+    const used = part.lastIndexOf('$envFile')
+    const removed = part.indexOf('Remove-Item -Force $envPath')
+    assert.ok(removed > used, `${name}: 마지막으로 쓴 뒤 지워야 한다`)
+    const wait = part.indexOf('lambda wait', used)
+    assert.ok(wait < 0 || removed < wait, `${name}: 기다리기 전에 지워야 한다`)
+  }
+})
+
+test('deploy.ps1은 차단 함수 권한의 경보 ARN·계정을 부분 문자열이 아니라 정확히 비교한다', () => {
+  // "domestic-route-invocations-old"도 부분 문자열로는 통과했다(CodeRabbit #104)
+  assert.doesNotMatch(code(), /\.Contains\(\$alarmArn\)/)
+  assert.match(code(), /-ceq \$alarmArn/)
 })
 
 test('allowed-origins.txt의 출처는 모두 함수가 받는 형식이고 겹치지 않는다', () => {

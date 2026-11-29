@@ -190,11 +190,12 @@ export function createHandler({
     const raw = headers['x-route-deadline-ms']
     const deadline = raw === undefined || raw === '' ? NaN : Number(raw)
     const budget = Number.isFinite(deadline) ? deadline : DEFAULT_DEADLINE_MS
-    if (budget <= DEADLINE_MARGIN_MS) {
+    // 정수 ms로 쓴다(AbortSignal.timeout은 정수만 받아 소수면 RangeError). 1ms도 안 남으면 보내지 않는다
+    const timeoutMs = Math.min(maxUpstreamTimeoutMs, Math.floor(budget - DEADLINE_MARGIN_MS))
+    if (!(timeoutMs >= 1)) {
       log(JSON.stringify({ event: 'upstream', origin: target.origin, path: target.pathname, error: 'timeout', ms: 0, skipped: true }))
       return upstreamError('timeout')
     }
-    const timeoutMs = Math.min(maxUpstreamTimeoutMs, budget - DEADLINE_MARGIN_MS)
 
     const started = Date.now()
     const result = await fetchOnce(target, timeoutMs)
