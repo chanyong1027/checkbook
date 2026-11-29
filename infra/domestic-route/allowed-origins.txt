@@ -1,0 +1,35 @@
+# 국내 요청 경로로 부를 수 있는 출처(스킴://호스트[:포트]) — 배포 스크립트가 함수 환경변수 ALLOWED_ORIGINS로 넣는다.
+# 2026-11-29 국내 리전 접속 시험에서 검색 화면이 열린 33곳의 최종 출처. elibrary 행의 base_url과 같아야 한다(다르면 그 행은 경로 실패).
+http://julisebook.joongbu.ac.kr:8089
+http://sbsebook.sbs.co.kr:7777
+https://ebk.gwangsan.go.kr
+https://ebook.bc.ac.kr
+https://ebook.bcl.go.kr:444
+https://ebook.cntu.ac.kr:444
+https://ebook.dju.ac.kr
+https://ebook.dongjak.go.kr
+https://ebook.gachon.ac.kr:446
+https://ebook.gunsan.go.kr:446
+https://ebook.howon.ac.kr:444
+https://ebook.hscitylib.or.kr
+https://ebook.issl.go.kr
+https://ebook.jeongeup.go.kr:444
+https://ebook.jeonju.go.kr:8445
+https://ebook.kangwon.ac.kr
+https://ebook.ptlib.go.kr
+https://ebook.sewc.ac.kr:446
+https://ebook.splib.or.kr:446
+https://ebook.ydplib.or.kr:446
+https://ebook.yeongdo.go.kr:444
+https://elib.gyeongnam.go.kr:8114
+https://elib.gyeongnam.go.kr:8115
+https://elib.gyeongnam.go.kr:8116
+https://elib.gyeongnam.go.kr:8122
+https://elib.gyeongnam.go.kr:8123
+https://elib.gyeongnam.go.kr:8124
+https://elib.gyeongnam.go.kr:8125
+https://elib.gyeongnam.go.kr:8126
+https://elibrary.sblib.seoul.kr
+https://gjebook.jeonnam-gwangju.go.kr:444
+https://lib.gjcity.go.kr:444
+https://yslibeb.yeosu.go.kr
