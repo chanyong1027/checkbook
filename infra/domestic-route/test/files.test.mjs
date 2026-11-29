@@ -41,12 +41,21 @@ test('deploy.ps1은 계정 총한도가 아니라 남은 미예약 용량으로 
 })
 
 // 외부 검증 2차(11-29) 인수 시험
-const code = () => deploy().split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n')
+const stripComments = (text) => text.split(/\r?\n/).filter((l) => !/^\s*#/.test(l)).join('\n')
+const code = () => stripComments(deploy())
+// 구간은 주석 표지로 자른 뒤에 주석을 지운다 — 주석을 먼저 지우면 표지가 사라져 indexOf가 -1이 된다(CodeRabbit #104)
+const section = (from, to) => {
+  const text = deploy()
+  const start = text.indexOf(from)
+  const end = text.indexOf(to, start)
+  assert.ok(start >= 0 && end > start, `구간 ${from} → ${to}를 찾지 못했다`)
+  return stripComments(text.slice(start, end))
+}
 
 test('deploy.ps1은 경보 상태를 손으로 바꾸지 않는다(-Resume은 경보가 OK일 때만 켠다)', () => {
   // 손으로 OK로 바꾸는 명령이 중간에 실패하면 "ALARM인데 예약 6"이 남아 다시 차단되지 않는다
   assert.doesNotMatch(code(), /set-alarm-state/)
-  const resume = code().slice(code().indexOf('if ($Resume)'), code().indexOf('# 0. 예약할 자리'))
+  const resume = section('if ($Resume)', '# 0. 예약할 자리')
   // ALARM만 거르면 INSUFFICIENT_DATA·경보 없음에서도 켠다(CodeRabbit #104) → OK가 아니면 멈춘다
   const refuse = resume.indexOf("-ne 'OK'")
   const raise = resume.indexOf('--reserved-concurrent-executions $ReservedConcurrency')
