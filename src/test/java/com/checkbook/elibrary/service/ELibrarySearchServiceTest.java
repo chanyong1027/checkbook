@@ -12,6 +12,7 @@ import com.checkbook.elibrary.client.ELibClientResolver;
 import com.checkbook.elibrary.client.ELibraryClientException;
 import com.checkbook.elibrary.domain.ELibrary;
 import com.checkbook.elibrary.domain.ELibraryStatus;
+import com.checkbook.elibrary.domain.FetchRoute;
 import com.checkbook.elibrary.domain.VendorType;
 import com.checkbook.elibrary.dto.ELibrarySearchResponse;
 import com.checkbook.elibrary.dto.ELibrarySearchStatus;
@@ -39,6 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -85,14 +87,14 @@ class ELibrarySearchServiceTest {
         ELibrary second = activeLibrary(2L);
         when(eLibraryRepository.findAllById(List.of(1L, 2L))).thenReturn(List.of(first, second));
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
-        when(mockClient.search(anyString(), anyString(), anyLong())).thenReturn(List.of());
+        when(mockClient.search(anyString(), any(), anyString(), anyLong())).thenReturn(List.of());
         budget.acquireELibrary(1L, false); // 상한 1을 미리 씀
 
         ELibrarySearchResponse response = service.search("자바의 정석", "남궁성", "1,2");
 
         assertThat(response.results()).extracting(ELibrarySearchResponse.ELibraryResult::status)
                 .containsExactly(ELibrarySearchStatus.DAILY_LIMIT, ELibrarySearchStatus.SUCCESS);
-        verify(mockClient, times(1)).search(anyString(), anyString(), anyLong());
+        verify(mockClient, times(1)).search(anyString(), any(), anyString(), anyLong());
     }
 
     @Test
@@ -100,7 +102,7 @@ class ELibrarySearchServiceTest {
         when(eLibraryRepository.findAllById(List.of(1L))).thenReturn(List.of(activeLibrary(1L)));
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
         AtomicReference<String> seen = new AtomicReference<>();
-        when(mockClient.search(anyString(), anyString(), anyLong())).thenAnswer(invocation -> {
+        when(mockClient.search(anyString(), any(), anyString(), anyLong())).thenAnswer(invocation -> {
             seen.set(MDC.get("traceId"));
             return List.of();
         });
@@ -133,7 +135,7 @@ class ELibrarySearchServiceTest {
 
         // 풀이 회복된 뒤(정상 서비스) 같은 도서관은 수집할 수 있어야 한다(상한 1)
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
-        when(mockClient.search(anyString(), anyString(), anyLong())).thenReturn(List.of());
+        when(mockClient.search(anyString(), any(), anyString(), anyLong())).thenReturn(List.of());
         ELibrarySearchResponse second = service.search("자바의 정석", "남궁성", "1");
         assertThat(second.results()).extracting(ELibrarySearchResponse.ELibraryResult::status)
                 .containsExactly(ELibrarySearchStatus.SUCCESS);
@@ -150,7 +152,7 @@ class ELibrarySearchServiceTest {
         ReflectionTestUtils.setField(blocked, "robotsDisallowed", true);
         when(eLibraryRepository.findAllById(List.of(1L))).thenReturn(List.of(blocked));
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
-        when(mockClient.search(anyString(), anyString(), anyLong())).thenReturn(List.of());
+        when(mockClient.search(anyString(), any(), anyString(), anyLong())).thenReturn(List.of());
 
         assertThat(robotsService.search("자바의 정석", "남궁성", "1").results().get(0).status())
                 .isEqualTo(ELibrarySearchStatus.SUCCESS);
@@ -189,7 +191,7 @@ class ELibrarySearchServiceTest {
         // 자리가 나면 같은 사이트를 수집할 수 있다(예산 상한 1이 남아 있어야 SUCCESS)
         concurrencyLimiter.release(1L);
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
-        when(mockClient.search(anyString(), anyString(), anyLong())).thenReturn(List.of());
+        when(mockClient.search(anyString(), any(), anyString(), anyLong())).thenReturn(List.of());
         assertThat(service.search("자바의 정석", "남궁성", "1").results())
                 .extracting(ELibrarySearchResponse.ELibraryResult::status)
                 .containsExactly(ELibrarySearchStatus.SUCCESS);
@@ -211,8 +213,8 @@ class ELibrarySearchServiceTest {
         java.util.concurrent.atomic.AtomicInteger calls = new java.util.concurrent.atomic.AtomicInteger();
         java.util.List<Long> remainingAtCall = new java.util.concurrent.CopyOnWriteArrayList<>();
         // 첫 사이트 600ms, 두 번째 300ms — 두 번째는 큐에서 600ms를 기다린다. 제출부터 쟀다면 약 900ms만 남는다
-        when(mockClient.search(anyString(), anyString(), anyLong())).thenAnswer(invocation -> {
-            long deadlineNanos = invocation.getArgument(2);
+        when(mockClient.search(anyString(), any(), anyString(), anyLong())).thenAnswer(invocation -> {
+            long deadlineNanos = invocation.getArgument(3);
             remainingAtCall.add(TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
             Thread.sleep(calls.getAndIncrement() == 0 ? 600 : 300);
             return List.of();
@@ -242,7 +244,7 @@ class ELibrarySearchServiceTest {
         when(eLibraryRepository.findAllById(List.of(1L, 2L))).thenReturn(List.of(slow, late));
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
         // 첫 사이트가 1,200ms를 쥐어, 두 번째는 전체 마감(400ms)이 한참 지난 뒤에야 큐에서 나온다
-        when(mockClient.search(eq(slow.getBaseUrl()), anyString(), anyLong())).thenAnswer(invocation -> {
+        when(mockClient.search(eq(slow.getBaseUrl()), any(), anyString(), anyLong())).thenAnswer(invocation -> {
             Thread.sleep(1_200);
             return List.of();
         });
@@ -253,10 +255,10 @@ class ELibrarySearchServiceTest {
 
         assertThat(response.results()).extracting(ELibrarySearchResponse.ELibraryResult::status)
                 .containsExactly(ELibrarySearchStatus.TIMEOUT, ELibrarySearchStatus.TIMEOUT);
-        verify(mockClient, times(1)).search(anyString(), anyString(), anyLong());   // 두 번째 사이트는 부르지 않았다
+        verify(mockClient, times(1)).search(anyString(), any(), anyString(), anyLong());   // 두 번째 사이트는 부르지 않았다
         // 예산 상한이 1이라, 두 번째 사이트가 예산을 썼다면 다음 검색은 DAILY_LIMIT이 된다
         when(eLibraryRepository.findAllById(List.of(2L))).thenReturn(List.of(late));
-        when(mockClient.search(eq(late.getBaseUrl()), anyString(), anyLong())).thenReturn(List.of());
+        when(mockClient.search(eq(late.getBaseUrl()), any(), anyString(), anyLong())).thenReturn(List.of());
         assertThat(service.search("자바의 정석", "남궁성", "2").results())
                 .extracting(ELibrarySearchResponse.ELibraryResult::status)
                 .containsExactly(ELibrarySearchStatus.SUCCESS);
@@ -269,8 +271,8 @@ class ELibrarySearchServiceTest {
         when(eLibraryRepository.findAllById(List.of(1L))).thenReturn(List.of(library));
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
         java.util.concurrent.atomic.AtomicLong remainingAtCall = new java.util.concurrent.atomic.AtomicLong();
-        when(mockClient.search(anyString(), anyString(), anyLong())).thenAnswer(invocation -> {
-            long deadlineNanos = invocation.getArgument(2);
+        when(mockClient.search(anyString(), any(), anyString(), anyLong())).thenAnswer(invocation -> {
+            long deadlineNanos = invocation.getArgument(3);
             remainingAtCall.set(TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
             return List.of();
         });
@@ -287,7 +289,7 @@ class ELibrarySearchServiceTest {
         ELibrary library = activeLibrary(1L);
         when(eLibraryRepository.findAllById(List.of(1L))).thenReturn(List.of(library));
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
-        when(mockClient.search(anyString(), anyString(), anyLong()))
+        when(mockClient.search(anyString(), any(), anyString(), anyLong()))
                 .thenThrow(new ELibraryClientException(ELibraryClientException.Kind.TIMEOUT, "사이트 마감 초과"));
 
         ELibrarySearchResponse response = service.search("자바의 정석", "남궁성", "1");
@@ -303,7 +305,7 @@ class ELibrarySearchServiceTest {
         ELibrary first = activeLibrary(1L);
         when(eLibraryRepository.findAllById(List.of(1L))).thenReturn(List.of(first));
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
-        when(mockClient.search(anyString(), anyString(), anyLong())).thenThrow(new RuntimeException("parse error"));
+        when(mockClient.search(anyString(), any(), anyString(), anyLong())).thenThrow(new RuntimeException("parse error"));
 
         service.search("자바의 정석", "남궁성", "1");
 
@@ -331,7 +333,7 @@ class ELibrarySearchServiceTest {
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
         AtomicInteger calls = new AtomicInteger();
         // 두 사이트 중 먼저 불린 쪽은 0건, 나머지는 구조 변경(순서는 풀에 달려 있어 어느 쪽이든 각 1건)
-        when(mockClient.search(anyString(), anyString(), anyLong())).thenAnswer(invocation -> {
+        when(mockClient.search(anyString(), any(), anyString(), anyLong())).thenAnswer(invocation -> {
             if (calls.getAndIncrement() > 0) {
                 throw new ELibraryClientException(ELibraryClientException.Kind.STRUCTURE_CHANGED, "DOM 없음");
             }
@@ -370,7 +372,7 @@ class ELibrarySearchServiceTest {
 
         when(eLibraryRepository.findAllById(List.of(1L))).thenReturn(List.of(library));
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
-        when(mockClient.search(anyString(), anyString(), anyLong())).thenReturn(List.of());
+        when(mockClient.search(anyString(), any(), anyString(), anyLong())).thenReturn(List.of());
 
         ELibrarySearchResponse response = service.search(
                 "자바의 정석",
@@ -399,7 +401,7 @@ class ELibrarySearchServiceTest {
 
         when(eLibraryRepository.findAllById(List.of(3L))).thenReturn(List.of(library));
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
-        when(mockClient.search(anyString(), anyString(), anyLong()))
+        when(mockClient.search(anyString(), any(), anyString(), anyLong()))
                 .thenReturn(List.of(new ELibrarySearchResponse.ELibraryBook(
                         "자바의 정석", "남궁성", "도우출판", null, true, null
                 )));
@@ -435,7 +437,7 @@ class ELibrarySearchServiceTest {
 
         when(eLibraryRepository.findAllById(List.of(3L))).thenReturn(List.of(library));
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
-        when(mockClient.search(eq(library.getBaseUrl()), eq("자바의 정석"), anyLong())).thenAnswer(invocation -> {
+        when(mockClient.search(eq(library.getBaseUrl()), any(), eq("자바의 정석"), anyLong())).thenAnswer(invocation -> {
             Thread.sleep(25);
             throw new RuntimeException("parse error");
         });
@@ -456,7 +458,7 @@ class ELibrarySearchServiceTest {
 
         when(eLibraryRepository.findAllById(List.of(3L))).thenReturn(List.of(library));
         when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
-        when(mockClient.search(eq(library.getBaseUrl()), eq("자바의 정석"), anyLong())).thenAnswer(invocation -> {
+        when(mockClient.search(eq(library.getBaseUrl()), any(), eq("자바의 정석"), anyLong())).thenAnswer(invocation -> {
             Thread.sleep(80);
             return List.of();
         });
@@ -473,7 +475,7 @@ class ELibrarySearchServiceTest {
         ELibrary library = activeLibrary(1L);
         when(eLibraryRepository.findAllById(List.of(1L))).thenReturn(List.of(library));
         when(clientResolver.resolve(library.getVendorType())).thenReturn(mockClient);
-        when(mockClient.search(anyString(), anyString(), anyLong())).thenReturn(List.of(
+        when(mockClient.search(anyString(), any(), anyString(), anyLong())).thenReturn(List.of(
                 new ELibrarySearchResponse.ELibraryBook("인간실격", "다자이 오사무", null, null, true, null),
                 new ELibrarySearchResponse.ELibraryBook("인간실격 따라쓰기", "정리남", null, null, true, null)
         ));
@@ -490,7 +492,7 @@ class ELibrarySearchServiceTest {
         ELibrary library = activeLibrary(1L);
         when(eLibraryRepository.findAllById(List.of(1L))).thenReturn(List.of(library));
         when(clientResolver.resolve(library.getVendorType())).thenReturn(mockClient);
-        when(mockClient.search(anyString(), anyString(), anyLong())).thenReturn(List.of(
+        when(mockClient.search(anyString(), any(), anyString(), anyLong())).thenReturn(List.of(
                 new ELibrarySearchResponse.ELibraryBook("인간실격", null, null, null, true, null)
         ));
 
@@ -507,6 +509,28 @@ class ELibrarySearchServiceTest {
                 .isEqualTo(ErrorCode.INVALID_SEARCH_KEYWORD);
     }
 
+    @Test
+    void 경유_행은_경로를_넘기고_경로가_실패하면_그_행만_실패이고_직접_행은_그대로다() {
+        // 맞다의 기준 2(결정 2026-11-29 앱 연결): 화면은 지금 실패 표시와 같고, 지표 결과는 relay_failed로 따로 보인다
+        ELibrary relay = ELibrary.builder()
+                .name("경유도서관").baseUrl("https://relay.example.kr:444").vendorType(VendorType.KYOBO)
+                .status(ELibraryStatus.ACTIVE).loginRequired(false).fetchRoute(FetchRoute.RELAY).build();
+        ReflectionTestUtils.setField(relay, "id", 1L);
+        ELibrary direct = activeLibrary(2L);
+        when(eLibraryRepository.findAllById(List.of(1L, 2L))).thenReturn(List.of(relay, direct));
+        when(clientResolver.resolve(VendorType.KYOBO)).thenReturn(mockClient);
+        when(mockClient.search(eq(relay.getBaseUrl()), eq(FetchRoute.RELAY), anyString(), anyLong()))
+                .thenThrow(new ELibraryClientException(ELibraryClientException.Kind.RELAY_FAILED, "국내 요청 경로 실패: throttled"));
+        when(mockClient.search(eq(direct.getBaseUrl()), eq(FetchRoute.DIRECT), anyString(), anyLong())).thenReturn(List.of());
+
+        ELibrarySearchResponse response = service.search("자바의 정석", "남궁성", "1,2");
+
+        assertThat(response.results()).extracting(ELibrarySearchResponse.ELibraryResult::status)
+                .containsExactly(ELibrarySearchStatus.FAILED, ELibrarySearchStatus.SUCCESS);
+        assertThat(meterRegistry.get("elibrary.scrape").tags("vendor", "kyobo", "outcome", "relay_failed").timer().count())
+                .isEqualTo(1);
+    }
+
     private ELibrary activeLibrary(Long id) {
         ELibrary library = ELibrary.builder()
                 .name("테스트도서관")
@@ -517,5 +541,23 @@ class ELibrarySearchServiceTest {
                 .build();
         ReflectionTestUtils.setField(library, "id", id);
         return library;
+    }
+
+    @Test
+    void 경유_행은_경로를_부를_시간이_없으면_하루_예산을_쓰지_않고_시간_초과다() {
+        // 경로 클라이언트는 남은 약 600ms 이하면 부르지 않는다 — 그 전에 예산을 깎으면 보내지 않은 요청이 상한을 쓴다(외부 검증 7)
+        ELibrary relay = ELibrary.builder()
+                .name("경유도서관").baseUrl("https://relay.example.kr:444").vendorType(VendorType.KYOBO)
+                .status(ELibraryStatus.ACTIVE).loginRequired(false).fetchRoute(FetchRoute.RELAY).build();
+        ReflectionTestUtils.setField(relay, "id", 1L);
+        ReflectionTestUtils.setField(service, "perLibraryTimeoutMs", 500L);
+        when(eLibraryRepository.findAllById(List.of(1L))).thenReturn(List.of(relay));
+
+        ELibrarySearchResponse response = service.search("자바의 정석", "남궁성", "1");
+
+        assertThat(response.results()).extracting(ELibrarySearchResponse.ELibraryResult::status)
+                .containsExactly(ELibrarySearchStatus.TIMEOUT);
+        verify(clientResolver, times(0)).resolve(any());   // 수집기까지 가지 않았다
+        budget.acquireELibrary(1L, false);   // 상한 1이 그대로 남아 있다(깎였으면 DailyBudgetExceededException)
     }
 }

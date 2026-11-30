@@ -48,6 +48,11 @@ public class ELibrary extends BaseEntity {
     @Column(name = "robots_disallowed", nullable = false)
     private boolean robotsDisallowed;
 
+    /** 요청을 보내는 길. 운영 서버에서 닿지 않는 일부 교보 사이트만 RELAY(결정 2026-11-29, V14) */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "fetch_route", nullable = false, length = 10)
+    private FetchRoute fetchRoute;
+
     @Builder
     public ELibrary(
             String name,
@@ -56,7 +61,8 @@ public class ELibrary extends BaseEntity {
             String region,
             ELibraryStatus status,
             boolean loginRequired,
-            boolean robotsDisallowed
+            boolean robotsDisallowed,
+            FetchRoute fetchRoute
     ) {
         this.name = name;
         this.vendorType = vendorType;
@@ -65,5 +71,6 @@ public class ELibrary extends BaseEntity {
         this.status = status;
         this.loginRequired = loginRequired;
         this.robotsDisallowed = robotsDisallowed;
+        this.fetchRoute = fetchRoute == null ? FetchRoute.DIRECT : fetchRoute;
     }
 }

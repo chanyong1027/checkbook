@@ -148,9 +148,11 @@ DB_PASSWORD=<openssl rand -hex 32 로 만든 값>
 YES24_KEY=<값>
 KAKAO_BOOK_REST_API_KEY=<값>
 DATANARU_AUTH_KEY=<값>
+DOMESTIC_ROUTE_URL=<국내 요청 경로 함수 주소, https://…>
+DOMESTIC_ROUTE_KEY=<국내 요청 경로 공유 비밀, 24자 이상>
 CORS_ALLOWED_ORIGINS=https://checkbook.site
 ```
-`DB_URL`은 Compose가 넣는다(`postgres:5432`). 키 셋 중 하나라도 비면 앱이 뜨지 않는다. 값에 `$`가 있으면 작은따옴표로 감싼다(Compose가 `$`를 변수로 읽는다). 비밀번호에 `${`가 들어가면 Spring도 변수로 읽으니 위처럼 16진수로 만든다.
+`DB_URL`은 Compose가 넣는다(`postgres:5432`). 키 셋과 국내 요청 경로 두 값 중 하나라도 비면 앱이 뜨지 않는다(경로 값은 `infra/domestic-route/README.md` 배포 절에서 클립보드로 받는다 — 화면·대화에 붙이지 않는다). 값에 `$`가 있으면 작은따옴표로 감싼다(Compose가 `$`를 변수로 읽는다). 비밀번호에 `${`가 들어가면 Spring도 변수로 읽으니 위처럼 16진수로 만든다.
 
 `DB_PASSWORD`는 DB를 **처음 만들 때만** 적용된다. 나중에 바꾸려면 `.env`만 고치지 말고 DB 안에서 `ALTER USER checkbook PASSWORD '...'`도 해야 한다(안 그러면 새 칸이 인증 실패로 안 뜬다).
 

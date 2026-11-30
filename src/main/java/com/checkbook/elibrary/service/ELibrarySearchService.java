@@ -8,11 +8,13 @@ import com.checkbook.common.matcher.BookMetadataNormalizer;
 import com.checkbook.common.ratelimit.DailyBudgetExceededException;
 import com.checkbook.common.ratelimit.ELibraryConcurrencyLimiter;
 import com.checkbook.common.ratelimit.ExternalCallBudget;
+import com.checkbook.elibrary.client.DomesticRouteClient;
 import com.checkbook.elibrary.client.ELibClient;
 import com.checkbook.elibrary.client.ELibClientResolver;
 import com.checkbook.elibrary.client.ELibraryClientException;
 import com.checkbook.elibrary.domain.ELibrary;
 import com.checkbook.elibrary.domain.ELibraryStatus;
+import com.checkbook.elibrary.domain.FetchRoute;
 import com.checkbook.elibrary.domain.VendorType;
 import com.checkbook.elibrary.dto.ELibrarySearchResponse;
 import com.checkbook.elibrary.dto.ELibrarySearchStatus;
@@ -201,6 +203,11 @@ public class ELibrarySearchService {
             if (remainingMs(deadlineNanos) <= 0) {
                 throw timedOut(library, "마감이 지나 수집하지 않음");
             }
+            // 경유 행은 남은 시간이 약 600ms 이하면 경로 클라이언트가 부르지 않는다 — 보내지 않을 요청이 사이트 하루 예산을
+            // 쓰지 않게 예산 전에 같은 기준으로 거른다(외부 검증 7). 직접 행은 같은 구간이 2ms뿐이라 그대로 둔다
+            if (library.getFetchRoute() == FetchRoute.RELAY && DomesticRouteClient.tooLateToCall(remainingMs(deadlineNanos))) {
+                throw timedOut(library, "국내 요청 경로를 부를 시간이 남지 않아 수집하지 않음");
+            }
             budget.acquireELibrary(library.getId(), library.isRobotsDisallowed());
             return searchBooks(library, selected, deadlineNanos);
         } finally {
@@ -223,6 +230,7 @@ public class ELibrarySearchService {
         ELibClient client = eLibClientResolver.resolve(library.getVendorType());
         List<ELibrarySearchResponse.ELibraryBook> raw = client.search(
                 library.getBaseUrl(),
+                library.getFetchRoute(),
                 selected.title(),
                 deadlineNanos
         );

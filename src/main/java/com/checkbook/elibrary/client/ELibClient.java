@@ -1,5 +1,6 @@
 package com.checkbook.elibrary.client;
 
+import com.checkbook.elibrary.domain.FetchRoute;
 import com.checkbook.elibrary.domain.VendorType;
 import com.checkbook.elibrary.dto.ELibrarySearchResponse;
 
@@ -17,7 +18,11 @@ public interface ELibClient {
      * 사이트 마감(System.nanoTime 기준)까지 검색한다. 갈래·리다이렉트마다 새 요청을 보내더라도 그때 남은 시간만 쓰므로
      * 사이트 하나가 마감을 넘기지 않는다(T4 결정 카드 11). 넘으면 {@link ELibraryClientException.Kind#TIMEOUT}
      */
-    List<ELibrarySearchResponse.ELibraryBook> search(String baseUrl, String keyword, long deadlineNanos);
+    List<ELibrarySearchResponse.ELibraryBook> search(String baseUrl, FetchRoute route, String keyword, long deadlineNanos);
+
+    default List<ELibrarySearchResponse.ELibraryBook> search(String baseUrl, String keyword, long deadlineNanos) {
+        return search(baseUrl, FetchRoute.DIRECT, keyword, deadlineNanos);
+    }
 
     default List<ELibrarySearchResponse.ELibraryBook> search(String baseUrl, String keyword) {
         return search(baseUrl, keyword, System.nanoTime() + DEFAULT_SITE_TIMEOUT.toNanos());

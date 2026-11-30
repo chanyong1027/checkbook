@@ -1,5 +1,6 @@
 package com.checkbook.elibrary.client;
 
+import com.checkbook.elibrary.domain.FetchRoute;
 import com.checkbook.elibrary.domain.VendorType;
 import com.checkbook.elibrary.dto.ELibrarySearchResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -46,7 +47,12 @@ public class BookcubeELibClient implements ELibClient {
     }
 
     @Override
-    public List<ELibrarySearchResponse.ELibraryBook> search(String baseUrl, String keyword, long deadlineNanos) {
+    public List<ELibrarySearchResponse.ELibraryBook> search(String baseUrl, FetchRoute route, String keyword,
+                                                            long deadlineNanos) {
+        // 국내 요청 경로는 교보 검색 경로만 받는다(DB 제약도 막는다 — V14)
+        if (route != FetchRoute.DIRECT) {
+            throw new ELibraryClientException(ELibraryClientException.Kind.RELAY_FAILED, "북큐브는 국내 요청 경로를 쓰지 않습니다");
+        }
         String searchUrl = baseUrl + "/product/list/?searchType=search&keyword="
                 + URLEncoder.encode(keyword, StandardCharsets.UTF_8);
 

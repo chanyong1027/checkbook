@@ -126,4 +126,99 @@ class RobotsTxtFetcherTest {
             assertThat(result.robots().allows("/search/searchList.ink")).isTrue();
         }
     }
+
+    // 국내 요청 경로(RELAY) 행의 robots — 경로가 대신 받은 대상 응답을 fetch()와 같은 규칙으로 읽는다(앱 연결 카드 3)
+    private static RobotsTxtFetcher viaRoute(MockWebServer route) {
+        return new RobotsTxtFetcher(Duration.ofSeconds(2), new com.checkbook.elibrary.client.DomesticRouteClient(
+                new com.checkbook.elibrary.client.DomesticRouteProperties(route.url("/").toString(),
+                        "test-route-secret-0123456789abcdef"),
+                new io.micrometer.core.instrument.simple.SimpleMeterRegistry()));
+    }
+
+    @Test
+    void 경로로_받은_robots를_같은_규칙으로_읽는다() throws Exception {
+        try (MockWebServer route = new MockWebServer()) {
+            route.enqueue(com.checkbook.elibrary.client.DomesticRouteClientTest.upstream(200, "User-agent: *\nDisallow: /search")
+                    .setHeader("x-route-upstream-type", "text/plain"));
+            route.enqueue(com.checkbook.elibrary.client.DomesticRouteClientTest.upstream(404, ""));
+            route.enqueue(com.checkbook.elibrary.client.DomesticRouteClientTest.upstream(503, ""));
+            route.enqueue(com.checkbook.elibrary.client.DomesticRouteClientTest.upstream(301, "")
+                    .setHeader("x-route-upstream-location", "https://lib.example.kr/robots.txt"));
+            route.start();
+            RobotsTxtFetcher fetcher = viaRoute(route);
+
+            RobotsTxtFetcher.Result rules = fetcher.fetchViaRoute("https://lib.example.kr:444");
+            assertThat(rules.reachable()).isTrue();
+            assertThat(rules.robots().allows("/search/searchList.ink")).isFalse();
+            assertThat(route.takeRequest().getHeader("x-route-target")).isEqualTo("https://lib.example.kr:444/robots.txt");
+            // 4xx = 없음(전부 허용), 5xx·따라가지 않은 3xx = 닿지 않음(서버는 있음)
+            assertThat(fetcher.fetchViaRoute("https://lib.example.kr:444").robots().allows("/search")).isTrue();
+            assertThat(fetcher.fetchViaRoute("https://lib.example.kr:444"))
+                    .satisfies(r -> assertThat(r.reachable()).isFalse(), r -> assertThat(r.serverAbsent()).isFalse());
+            assertThat(fetcher.fetchViaRoute("https://lib.example.kr:444").reachable()).isFalse();
+        }
+    }
+
+    @Test
+    void 경로가_알려_준_대상_쪽_dns_접속_실패는_서버_없음이고_시간_초과는_아니다() throws Exception {
+        try (MockWebServer route = new MockWebServer()) {
+            route.enqueue(new MockResponse().setHeader("x-route-upstream-error", "dns"));
+            route.enqueue(new MockResponse().setHeader("x-route-upstream-error", "timeout"));
+            route.start();
+            RobotsTxtFetcher fetcher = viaRoute(route);
+
+            assertThat(fetcher.fetchViaRoute("https://lib.example.kr:444"))
+                    .satisfies(r -> assertThat(r.reachable()).isFalse(), r -> assertThat(r.serverAbsent()).isTrue());
+            assertThat(fetcher.fetchViaRoute("https://lib.example.kr:444"))
+                    .satisfies(r -> assertThat(r.reachable()).isFalse(), r -> assertThat(r.serverAbsent()).isFalse());
+        }
+    }
+
+    @Test
+    void 경로_자체가_실패하면_판정하지_않고_던진다() throws Exception {
+        try (MockWebServer route = new MockWebServer()) {
+            route.enqueue(new MockResponse().setResponseCode(429));
+            route.start();
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> viaRoute(route).fetchViaRoute("https://lib.example.kr:444"))
+                    .isInstanceOfSatisfying(com.checkbook.elibrary.client.ELibraryClientException.class,
+                            e -> assertThat(e.kind()).isEqualTo(
+                                    com.checkbook.elibrary.client.ELibraryClientException.Kind.RELAY_FAILED));
+        }
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> new RobotsTxtFetcher((com.checkbook.elibrary.client.DomesticRouteClient) null).fetchViaRoute("https://lib.example.kr"))
+                .isInstanceOfSatisfying(com.checkbook.elibrary.client.ELibraryClientException.class,
+                        e -> assertThat(e.kind()).isEqualTo(
+                                com.checkbook.elibrary.client.ELibraryClientException.Kind.RELAY_FAILED));
+    }
+
+    @Test
+    void 경로의_응답이_늦으면_닿지_않음이고_서버_없음은_아니다() throws Exception {
+        try (MockWebServer route = new MockWebServer()) {
+            route.enqueue(new MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE));
+            route.start();
+
+            assertThat(viaRoute(route).fetchViaRoute("https://lib.example.kr:444"))
+                    .satisfies(r -> assertThat(r.reachable()).isFalse(), r -> assertThat(r.serverAbsent()).isFalse());
+            assertThat(route.getRequestCount()).isEqualTo(1);
+        }
+    }
+
+    @Test
+    void 압축_헤더가_빠진_robots는_전부_허용으로_읽지_않고_던진다() throws Exception {
+        // 압축된 바이트를 그대로 읽으면 Disallow가 사라져 robots를 어기는 쪽으로 실패한다(외부 검증 2)
+        java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+        try (java.util.zip.GZIPOutputStream out = new java.util.zip.GZIPOutputStream(bytes)) {
+            out.write("User-agent: *\nDisallow: /search\n".getBytes(StandardCharsets.UTF_8));
+        }
+        try (MockWebServer route = new MockWebServer()) {
+            route.enqueue(new MockResponse().setHeader("x-route-upstream-status", "200")
+                    .setBody(new okio.Buffer().write(bytes.toByteArray())));
+            route.start();
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> viaRoute(route).fetchViaRoute("https://lib.example.kr:444"))
+                    .isInstanceOfSatisfying(com.checkbook.elibrary.client.ELibraryClientException.class,
+                            e -> assertThat(e.kind()).isEqualTo(
+                                    com.checkbook.elibrary.client.ELibraryClientException.Kind.RELAY_FAILED));
+        }
+    }
 }

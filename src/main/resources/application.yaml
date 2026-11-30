@@ -116,6 +116,12 @@ elibrary:
   contract-check:
     enabled: true
     cron: "0 17 9 * * MON"   # 월 09:17 KST(밀리 계약 확인과 같은 시각)
+  # 국내 요청 경로(infra/domestic-route, AWS Lambda 서울) — fetch_route = RELAY 행만 거친다(결정 2026-11-29).
+  # 필수. 비면 기동이 멈춘다(@NotBlank, YES24 키와 같은 이유로 빈 기본값을 남긴다). 주소는 https://, 비밀은 24자 이상.
+  # 값은 서버 .env에만 둔다(주소만 알아도 함수를 부를 수 있어 주소도 비밀처럼 다룬다)
+  domestic-route:
+    url: ${DOMESTIC_ROUTE_URL:}
+    key: ${DOMESTIC_ROUTE_KEY:}
 
 async:
   # abort — fault A/B 실측으로 확정 (2026-07-04): callerRuns는 FAILED 15.8%·max 41.5s·처리량 43%

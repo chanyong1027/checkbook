@@ -92,7 +92,7 @@ class ELibraryDeadSitesFaultTest {
         ELibraryRepository repository = mock(ELibraryRepository.class);
         when(repository.findAllById(ids)).thenReturn(libraries);
         ELibClientResolver resolver = mock(ELibClientResolver.class);
-        when(resolver.resolve(VendorType.KYOBO)).thenReturn(new KyoboELibClient());
+        when(resolver.resolve(VendorType.KYOBO)).thenReturn(new KyoboELibClient(null));
         RateLimitProperties limits = new RateLimitProperties(true, null, Map.of(), 1_000, 200, 2);
         BookMetadataNormalizer normalizer = new BookMetadataNormalizer();
         ELibrarySearchService service = new ELibrarySearchService(repository, resolver, pool,

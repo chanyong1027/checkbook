@@ -12,7 +12,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class KyoboELibClientTest {
 
-    private final KyoboELibClient client = new KyoboELibClient();
+    private final KyoboELibClient client = new KyoboELibClient(null);
 
     @Test
     void getVendorTypeReturnsKyobo() {

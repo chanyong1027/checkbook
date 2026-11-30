@@ -27,6 +27,10 @@ rate-limit:
 elibrary:
   contract-check:
     enabled: false
+  # 국내 요청 경로는 필수 설정이라(비면 기동 실패) 닫힌 가짜 값을 둔다 — 측정 DB에는 경유 행이 없어 부르지 않는다
+  domestic-route:
+    url: https://127.0.0.1:9/
+    key: loadtest-route-key-0123456789
 
 # 도서관 목록 동기화는 정보나루(부하 측정에선 스텁)로 나가 목록을 바꾼다 — 측정 DB가 흔들리지 않게 끈다
 public-library:
