@@ -33,6 +33,21 @@ export function paperOnlyView<T extends { isbn13: string | null }>(items: T[], p
   }
 }
 
+/** 상세 화면의 칸 id(요약 카드의 href '#id'와 같다) */
+export type DetailSectionId = 'library' | 'elibrary' | 'subscription' | 'buy' | 'stores'
+
+// 전자책 코드로도 뜻이 있는 칸 — 제목으로 찾는 곳만. 허용 목록이라 나중에 칸을 더해도 전자책 화면엔 저절로 끼지 않는다
+const EBOOK_SECTIONS: ReadonlySet<string> = new Set<DetailSectionId>(['elibrary', 'subscription'])
+
+/**
+ * 이 번호의 상세 화면에 그 칸을 보일지. 전자책 코드(480…)를 고른 사람에게는 전자책에 맞는 칸만 보인다 —
+ * 종이책 칸(공공도서관·새 책·중고·매장)은 ISBN으로 찾아 이 코드로는 '확인할 수 없어요'만 떠 고장처럼 보였다.
+ * 종이책·다른 비표준 코드는 모든 칸을 그대로 보인다(칸 안의 안내는 각 칸이 정한다)
+ */
+export function showsSection(isbn13: string | null | undefined, id: DetailSectionId | (string & {})): boolean {
+  return !isEbookCode(isbn13) || EBOOK_SECTIONS.has(id)
+}
+
 /** 보이는 행 없이 받은 쪽이 이만큼 이어지면 자동으로 더 받지 않고 버튼을 보인다(전자책만 이어지는 검색어에서 50쪽까지 혼자 부르지 않게) */
 export const HIDDEN_PAGE_STREAK_LIMIT = 3
 

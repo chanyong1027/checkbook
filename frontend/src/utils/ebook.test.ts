@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { isEbookCode, nextHiddenStreak, paperOnlyView } from './ebook.ts'
+import { isEbookCode, nextHiddenStreak, paperOnlyView, showsSection } from './ebook.ts'
 
 // 번호는 카카오 '아가미' 검색 결과(12-01)의 꼴을 따른 것
 test('480으로 시작하는 전자책 코드만 전자책으로 본다', () => {
@@ -62,4 +62,19 @@ test('모두 전자책이면 켰을 때 보이는 것이 없다', () => {
   const view = paperOnlyView([ebook, trial], true)
   assert.deepEqual(view.visible, [])
   assert.equal(view.hiddenEbooks, 2)
+})
+
+const ALL_SECTIONS = ['library', 'elibrary', 'subscription', 'buy', 'stores'] as const
+const shown = (isbn13: string) => ALL_SECTIONS.filter(id => showsSection(isbn13, id))
+
+test('전자책 코드 상세는 전자도서관·구독 칸만 보인다', () => {
+  assert.deepEqual(shown('4808957075425'), ['elibrary', 'subscription'])
+  assert.deepEqual(shown('480D120701080'), ['elibrary', 'subscription'])
+  assert.equal(showsSection('4808957075425', 'newSection'), false) // 허용 목록 밖의 새 칸도 숨긴다
+})
+
+test('종이책과 480이 아닌 비표준 코드는 모든 칸을 그대로 보인다', () => {
+  assert.deepEqual(shown('9788957075425'), [...ALL_SECTIONS])
+  assert.deepEqual(shown('9791169813280'), [...ALL_SECTIONS])
+  assert.deepEqual(shown('2008773000096'), [...ALL_SECTIONS]) // 서점 내부 코드 — 칸 안의 안내는 지금처럼
 })
