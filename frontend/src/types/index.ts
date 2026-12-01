@@ -248,7 +248,7 @@ export interface PublicLibrarySearchLink {
 
 export interface PublicLibraryBatchResponse {
   items: PublicLibraryBatchItem[]
-  /** 이번에 고른 후보 구간의 끝. null은 후보(반경 10km) 소진 */
+  /** 이번에 고른 후보 구간의 끝. null은 후보(주변 탐색 반경 안) 소진 */
   nextOffset: number | null
   stopReason: BatchStopReason
 }

@@ -7,7 +7,7 @@ import { siteLinkOf } from './siteLink'
 import type { SummaryItem } from '../detail/BookPanel'
 import { summarizeLibraries } from '../detail/summary'
 import { ExternalIcon, MapPinIcon, NavigateIcon, RefreshIcon, SpinnerIcon } from '../shared/icons'
-import { stopMessage } from './nearbyExplorer.ts'
+import { NEARBY_RADIUS_KM, stopMessage } from './nearbyExplorer.ts'
 import { useNearbyExplorer, useSavedLibraries, type LibraryOrigin } from './useLibraryLookups'
 import { LibraryMap } from './LibraryMap'
 import { initialMode, readLastMode, shouldAutoLocate, writeLastMode, type LibraryMode, type PermissionStateLike } from './libraryMode'
@@ -396,7 +396,7 @@ export function LibrarySection({
     // 아직 하나도 확인하지 못했으면 '없음'으로 단정하지 않는다
     summary = nearby.error ? { value: '불러오지 못함', tone: 'warn' }
       : nearby.running || nearby.stop == null ? { value: '찾는 중', tone: 'loading' }
-      : nearby.stop === 'EXHAUSTED' ? { value: '10km 안 도서관 없음', tone: 'off' }
+      : nearby.stop === 'EXHAUSTED' ? { value: `${NEARBY_RADIUS_KM}km 안 도서관 없음`, tone: 'off' }
       : { value: '확인 전', tone: 'neutral' }
   } else if (nearby.running && nearby.state.found.length === 0) {
     summary = { value: '찾는 중', tone: 'loading' }
@@ -458,7 +458,7 @@ export function LibrarySection({
         <div>
           <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-ink-700">
             <span>
-              <strong className="text-ink-900">{originIsGps ? '내 위치' : reference?.name}</strong> 기준 10km 안
+              <strong className="text-ink-900">{originIsGps ? '내 위치' : reference?.name}</strong> 기준 {NEARBY_RADIUS_KM}km 안
             </span>
             {location && reference && (
               <button

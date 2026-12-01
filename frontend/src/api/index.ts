@@ -15,7 +15,7 @@ import { toApiError } from './errors.ts'
 const API_BASE_URL = import.meta.env?.VITE_API_BASE_URL?.replace(/\/$/, '') ?? ''
 
 /**
- * 서버로 보내는 좌표는 소수 셋째 자리(약 100m)로 줄인다. 반경 10km 탐색·가까운 매장에는 충분하고,
+ * 서버로 보내는 좌표는 소수 셋째 자리(약 100m)로 줄인다. 주변 도서관 탐색·가까운 매장에는 충분하고,
  * 혹시 중간 경로(로그·CDN)에 남아도 집 주소 수준의 정밀 위치가 되지 않게 한다. 화면(지도의 내 위치)은 원래 값을 쓴다
  */
 export function coarseCoordinate(value: number): number {
