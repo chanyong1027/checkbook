@@ -24,8 +24,6 @@ public class BookSearchService {
     private final KakaoBookClient kakaoBookClient;
 
     public BookCandidateResponse searchCandidates(String query, int page, int size) {
-        log.info("책 후보 검색: query={}, page={}, size={}", query, page, size);
-
         KakaoBookResponse kakaoResponse = kakaoBookClient.searchBooks(query, page, size);
 
         List<BookCandidateResponse.BookCandidate> candidates = kakaoResponse.documents().stream()
@@ -40,6 +38,9 @@ public class BookSearchService {
                 // 개수 표시와 '결과가 많아 여기까지' 안내가 유지된다(51쪽 응답의 totalCount 0이 덮어쓰지 않게)
                 Boolean.TRUE.equals(kakaoResponse.meta().isEnd()) || page >= MAX_PAGE
         );
+        // 응답을 받은 뒤 한 번 찍는다 — total=0이 '찾는 책이 없음'(11-28 실사용에서 0건 10회 중 9회가 오타). 실패하면 이 줄은 없고
+        // 오류 로그만 남는다(이 줄을 세는 보고서·알림은 없다)
+        log.info("책 후보 검색: query={}, page={}, size={}, total={}", query, page, size, pagination.totalCount());
 
         return new BookCandidateResponse(candidates, pagination);
     }
