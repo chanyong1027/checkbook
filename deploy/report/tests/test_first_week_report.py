@@ -56,6 +56,17 @@ class AccessLogTest(unittest.TestCase):
         self.assertEqual(s.hourly[10], 4)
         self.assertEqual(s.peak_hour, (10, 4))
 
+    def test_응답_시간이_붙은_형식도_같은_값을_낸다(self):
+        # deploy/nginx/checkbook.conf의 checkbook_main·checkbook_noquery는 combined 뒤에 rt=·urt=(좌표 경로는 lo=까지)를 붙인다
+        rows = [("203.0.113.1", utc(1), "/api/search?code=9788937460449", " rt=0.412 urt=0.410"),
+                ("203.0.113.2", utc(2), "/api/books/search?q=abc", " rt=0.088 urt=0.087"),
+                ("203.0.113.3", utc(3), "/api/public-libraries/availability/batch", " rt=1.204 urt=1.203 lo=gps"),
+                ("203.0.113.3", utc(3, 1), "/api/off-stores", " rt=0.000 urt=- lo=-")]
+        plain = r.summarize_access([access(ip, t, p) for ip, t, p, _ in rows], START, END)
+        timed = r.summarize_access([access(ip, t, p) + extra for ip, t, p, extra in rows], START, END)
+        self.assertEqual(timed, plain)
+        self.assertEqual((timed.detail, timed.search, timed.api_total, timed.unique_ips), (1, 1, 4, 3))
+
     def test_거절_응답은_상세와_IP별_분포에서_뺀다(self):
         lines = [access("203.0.113.1", utc(1), "/api/search?code=1"),
                  *[access("203.0.113.66", utc(1, i), "/api/search?code=1", status=429) for i in range(30)],
