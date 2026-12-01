@@ -242,6 +242,27 @@ class PublicLibraryListSynchronizerTest {
     }
 
     @Test
+    void 정보나루_좌표가_비어_와도_보존_도서관은_보존_좌표를_쓰고_경고하지_않는다(CapturedOutput output) {
+        List<PublicLibrary> existing = existing(10);
+        when(repository.findAll()).thenReturn(existing);
+        when(overrideRepository.findAll()).thenReturn(List.of(
+                override("L001", 37.452, 127.0544, 37.433, 127.089),
+                override("NEW", 37.452, 127.0544, 37.433, 127.089)));
+        List<DatanaruLibSrchResult> fetched = new ArrayList<>();
+        fetched.add(result("L000", "도서관0", 37.5, 127.0));
+        fetched.add(result("L001", "도서관1", null, null));
+        IntStream.range(2, 10).forEach(i -> fetched.add(result(code(i), "도서관" + i, 37.5, 127.0)));
+        fetched.add(result("NEW", "새도서관", null, null));  // 보존 좌표가 있으니 좌표 없이 와도 넣는다
+        stubPages(fetched);
+
+        assertThat(synchronizer.sync()).isEqualTo(Result.SUCCESS);
+
+        assertThat(existing.get(1).getLat()).isEqualTo(37.452);
+        assertThat(savedNew()).singleElement().satisfies(added -> assertThat(added.getLat()).isEqualTo(37.452));
+        assertThat(output).doesNotContain("넘게 바뀜").doesNotContain("다시 확인");
+    }
+
+    @Test
     void 보존_좌표가_있는_새_도서관은_보존_좌표로_넣는다() {
         // 시드 없이 빈 표에서 시작한 DB도 목록 동기화로 도서관을 넣는다 — 그때도 정보나루의 틀린 좌표가 들어가면 안 된다
         List<PublicLibrary> existing = existing(10);
