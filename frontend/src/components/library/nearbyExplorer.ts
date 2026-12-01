@@ -3,10 +3,12 @@
  * 네트워크·시간과 떼어 둔 순수 함수라 node --test로 시험한다(호출 반복은 useNearbyExplorer).
  *
  * 한 번의 탐색(처음 찾기·더 찾기 각각)은 아래 중 먼저 오는 것에서 멈춘다:
- * 소장 5곳 / 후보 20곳 확인 / 10초 / 후보 소진(반경 10km) / 서버 중단 사유 / 배치 전부 확인 못 함 / 사용자 중지
+ * 소장 5곳 / 후보 20곳 확인 / 10초 / 후보 소진(반경 NEARBY_RADIUS_KM) / 서버 중단 사유 / 배치 전부 확인 못 함 / 사용자 중지
  */
 import type { BatchStopReason, PublicLibraryBatchItem, PublicLibraryBatchResponse } from '../../types'
 
+/** 주변 탐색 반경(km). 화면 문구용 사본이고 기준은 서버 설정 search.public-library-radius-km — 바꾸면 함께 바꾼다 */
+export const NEARBY_RADIUS_KM = 30
 export const ROUND_GOAL = 5
 export const ROUND_CANDIDATE_LIMIT = 20
 export const ROUND_DEADLINE_MS = 10_000
@@ -145,7 +147,7 @@ export function stopMessage(stop: ExploreStop | null): string | null {
     case 'GOAL':
       return null
     case 'USER': return '찾기를 멈췄어요'
-    case 'EXHAUSTED': return '10km 안 도서관을 모두 확인했어요'
+    case 'EXHAUSTED': return `${NEARBY_RADIUS_KM}km 안 도서관을 모두 확인했어요`
     case 'ROUND_LIMIT': return null
     case 'DAILY_LIMIT': return '오늘은 도서관 조회가 많아 더 찾을 수 없어요. 내일 다시 시도해 주세요'
     case 'CIRCUIT_OPEN': return '도서관 정보 제공처가 응답하지 않아 잠시 멈췄어요. 조금 뒤 더 찾아 주세요'
