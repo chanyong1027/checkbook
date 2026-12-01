@@ -5,15 +5,21 @@ import com.checkbook.client.datanaru.DatanaruResponseException;
 import com.checkbook.client.datanaru.dto.DatanaruLibSrchPage;
 import com.checkbook.client.datanaru.dto.DatanaruLibSrchResult;
 import com.checkbook.publiclibrary.domain.PublicLibrary;
+import com.checkbook.publiclibrary.domain.PublicLibraryCoordOverride;
+import com.checkbook.publiclibrary.repository.PublicLibraryCoordOverrideRepository;
 import com.checkbook.publiclibrary.repository.PublicLibraryRepository;
 import com.checkbook.publiclibrary.service.PublicLibraryListSynchronizer.Result;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.IntStream;
@@ -26,12 +32,14 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+@ExtendWith(OutputCaptureExtension.class)
 class PublicLibraryListSynchronizerTest {
 
     private static final int PAGE_SIZE = 3;
 
     private final DatanaruClient client = mock(DatanaruClient.class);
     private final PublicLibraryRepository repository = mock(PublicLibraryRepository.class);
+    private final PublicLibraryCoordOverrideRepository overrideRepository = mock(PublicLibraryCoordOverrideRepository.class);
     private final TransactionTemplate transactionTemplate = new TransactionTemplate() {
         @Override
         public <T> T execute(TransactionCallback<T> action) {
@@ -40,7 +48,8 @@ class PublicLibraryListSynchronizerTest {
     };
     private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     private final PublicLibraryListSynchronizer synchronizer =
-            new PublicLibraryListSynchronizer(client, repository, transactionTemplate, meterRegistry, 0.10, PAGE_SIZE);
+            new PublicLibraryListSynchronizer(client, repository, overrideRepository, transactionTemplate, meterRegistry,
+                    0.10, PAGE_SIZE);
 
     @Test
     void 새_도서관은_넣고_빠진_도서관은_비활성으로_돌리고_있던_도서관은_정보를_고친다() {
@@ -212,6 +221,84 @@ class PublicLibraryListSynchronizerTest {
         }
     }
 
+    @Test
+    void 보존_좌표가_있는_도서관은_정보나루_좌표로_덮어쓰지_않고_나머지는_정보나루_값을_따른다() {
+        // 2026-11-03: 매주 동기화가 3월에 고친 좌표 14곳을 정보나루의 틀린 값으로 되돌렸다(서초 내곡 3.7km 등)
+        List<PublicLibrary> existing = existing(10);
+        when(repository.findAll()).thenReturn(existing);
+        when(overrideRepository.findAll()).thenReturn(List.of(override("L001", 37.452, 127.0544, 37.433, 127.089)));
+        List<DatanaruLibSrchResult> fetched = new ArrayList<>();
+        fetched.add(result("L000", "도서관0", 37.5001, 127.0001));
+        fetched.add(result("L001", "도서관1", 37.433, 127.089));
+        IntStream.range(2, 10).forEach(i -> fetched.add(result(code(i), "도서관" + i, 37.5, 127.0)));
+        stubPages(fetched);
+
+        assertThat(synchronizer.sync()).isEqualTo(Result.SUCCESS);
+
+        assertThat(existing.get(1).getLat()).isEqualTo(37.452);
+        assertThat(existing.get(1).getLon()).isEqualTo(127.0544);
+        assertThat(existing.get(0).getLat()).isEqualTo(37.5001);
+        assertThat(existing.get(0).getLon()).isEqualTo(127.0001);
+    }
+
+    @Test
+    void 보존_좌표가_있는_새_도서관은_보존_좌표로_넣는다() {
+        // 시드 없이 빈 표에서 시작한 DB도 목록 동기화로 도서관을 넣는다 — 그때도 정보나루의 틀린 좌표가 들어가면 안 된다
+        List<PublicLibrary> existing = existing(10);
+        when(repository.findAll()).thenReturn(existing);
+        when(overrideRepository.findAll()).thenReturn(List.of(override("NEW", 37.452, 127.0544, 37.433, 127.089)));
+        List<DatanaruLibSrchResult> fetched = new ArrayList<>(
+                IntStream.range(0, 10).mapToObj(i -> result(code(i), "도서관" + i, 37.5, 127.0)).toList());
+        fetched.add(result("NEW", "새도서관", 37.433, 127.089));
+        stubPages(fetched);
+
+        assertThat(synchronizer.sync()).isEqualTo(Result.SUCCESS);
+
+        assertThat(savedNew()).singleElement().satisfies(added -> {
+            assertThat(added.getLat()).isEqualTo(37.452);
+            assertThat(added.getLon()).isEqualTo(127.0544);
+        });
+    }
+
+    @Test
+    void 보존_좌표가_없는_도서관의_좌표가_1km_넘게_바뀌면_반영하고_경고를_남긴다(CapturedOutput output) {
+        List<PublicLibrary> existing = existing(10);
+        when(repository.findAll()).thenReturn(existing);
+        List<DatanaruLibSrchResult> fetched = new ArrayList<>();
+        fetched.add(result("L000", "멀리간도서관", 37.52, 127.0));   // 약 2.2km
+        fetched.add(result("L001", "조금간도서관", 37.505, 127.0));  // 약 0.56km
+        IntStream.range(2, 10).forEach(i -> fetched.add(result(code(i), "도서관" + i, 37.5, 127.0)));
+        stubPages(fetched);
+
+        assertThat(synchronizer.sync()).isEqualTo(Result.SUCCESS);
+
+        assertThat(existing.get(0).getLat()).isEqualTo(37.52);
+        assertThat(output).contains("넘게 바뀜").contains("L000 멀리간도서관").doesNotContain("L001 조금간도서관");
+    }
+
+    @Test
+    void 보존_좌표_도서관의_정보나루_좌표가_기록과_1km_넘게_달라지면_보존_좌표를_지키고_다시_확인하라고_남긴다(
+            CapturedOutput output) {
+        // 정보나루가 좌표를 고쳤을 수 있다 — 사람이 보고 보존 행을 지울지 정한다
+        List<PublicLibrary> existing = existing(10);
+        when(repository.findAll()).thenReturn(existing);
+        when(overrideRepository.findAll()).thenReturn(List.of(
+                override("L001", 37.452, 127.0544, 37.433, 127.089),
+                override("L002", 37.452, 127.0544, 37.433, 127.089)));
+        List<DatanaruLibSrchResult> fetched = new ArrayList<>();
+        fetched.add(result("L000", "도서관0", 37.5, 127.0));
+        fetched.add(result("L001", "고친도서관", 37.4521, 127.0545));  // 정보나루가 고침
+        fetched.add(result("L002", "그대로도서관", 37.433, 127.089));  // 기록과 같음
+        IntStream.range(3, 10).forEach(i -> fetched.add(result(code(i), "도서관" + i, 37.5, 127.0)));
+        stubPages(fetched);
+
+        assertThat(synchronizer.sync()).isEqualTo(Result.SUCCESS);
+
+        assertThat(existing.get(1).getLat()).isEqualTo(37.452);
+        assertThat(output).contains("다시 확인").contains("L001 고친도서관").doesNotContain("L002 그대로도서관")
+                .doesNotContain("넘게 바뀜");
+    }
+
     // --- helpers ---
 
     private void stubPages(List<DatanaruLibSrchResult> all) {
@@ -239,6 +326,13 @@ class PublicLibraryListSynchronizerTest {
                 .mapToObj(i -> PublicLibrary.builder().libCode(code(i)).name("도서관" + i).address("옛주소")
                         .lat(37.5).lon(127.0).build())
                 .toList());
+    }
+
+    private static PublicLibraryCoordOverride override(String libCode, double lat, double lon,
+                                                       double datanaruLat, double datanaruLon) {
+        return PublicLibraryCoordOverride.builder().libCode(libCode).lat(lat).lon(lon)
+                .datanaruLat(datanaruLat).datanaruLon(datanaruLon)
+                .reason("시험").checkedAt(LocalDate.of(2026, 12, 1)).build();
     }
 
     private static String code(int i) {

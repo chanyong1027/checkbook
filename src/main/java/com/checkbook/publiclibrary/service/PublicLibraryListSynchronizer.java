@@ -3,7 +3,10 @@ package com.checkbook.publiclibrary.service;
 import com.checkbook.client.datanaru.DatanaruClient;
 import com.checkbook.client.datanaru.dto.DatanaruLibSrchPage;
 import com.checkbook.client.datanaru.dto.DatanaruLibSrchResult;
+import com.checkbook.common.util.DistanceCalculator;
 import com.checkbook.publiclibrary.domain.PublicLibrary;
+import com.checkbook.publiclibrary.domain.PublicLibraryCoordOverride;
+import com.checkbook.publiclibrary.repository.PublicLibraryCoordOverrideRepository;
 import com.checkbook.publiclibrary.repository.PublicLibraryRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -35,6 +38,10 @@ import java.util.stream.Collectors;
  *       쪽 사이 중복이 섞여 개수만 맞는 경우도 여기서 걸린다</li>
  *   <li>빠질 도서관이 지금 활성 도서관의 maxRemovalRatio를 넘으면 의심스러운 축소(TOO_MANY_REMOVED)</li>
  * </ul>
+ * <p>
+ * 좌표: 정보나루 좌표가 틀려 우리가 고친 도서관({@link PublicLibraryCoordOverride})은 정보나루 값 대신 고친 값을 쓴다
+ * (2026-11-03 첫 동기화가 3월에 고친 14곳을 되돌린 결함). 나머지는 정보나루 값을 따르되, 1km 넘게 바뀌면 경고를 남긴다
+ * (이전일 수도 있어 막지는 않는다).
  */
 @Slf4j
 @Service
@@ -43,6 +50,8 @@ public class PublicLibraryListSynchronizer {
     private static final int DEFAULT_PAGE_SIZE = 100;
     /** 쪽 수 상한. 지금 약 1,600곳 = 17쪽이라 넉넉하다. numFound가 엉뚱하게 커도 끝없이 돌지 않게 */
     private static final int MAX_PAGES = 100;
+    /** 좌표가 이만큼 넘게 바뀌면 경고. 건물 중심·입구 차이(수백 m)는 흔해서 그보다 크게 둔다 */
+    static final double COORD_JUMP_WARN_KM = 1.0;
 
     public enum Result {
         SUCCESS, INCOMPLETE, TOO_MANY_REMOVED, FAILED;
@@ -54,6 +63,7 @@ public class PublicLibraryListSynchronizer {
 
     private final DatanaruClient client;
     private final PublicLibraryRepository repository;
+    private final PublicLibraryCoordOverrideRepository overrideRepository;
     private final TransactionTemplate transactionTemplate;
     private final double maxRemovalRatio;
     private final int pageSize;
@@ -61,16 +71,20 @@ public class PublicLibraryListSynchronizer {
 
     @Autowired
     public PublicLibraryListSynchronizer(DatanaruClient client, PublicLibraryRepository repository,
+                                         PublicLibraryCoordOverrideRepository overrideRepository,
                                          TransactionTemplate transactionTemplate, MeterRegistry meterRegistry,
                                          @Value("${public-library.list-sync.max-removal-ratio:0.10}") double maxRemovalRatio) {
-        this(client, repository, transactionTemplate, meterRegistry, maxRemovalRatio, DEFAULT_PAGE_SIZE);
+        this(client, repository, overrideRepository, transactionTemplate, meterRegistry, maxRemovalRatio,
+                DEFAULT_PAGE_SIZE);
     }
 
     PublicLibraryListSynchronizer(DatanaruClient client, PublicLibraryRepository repository,
+                                  PublicLibraryCoordOverrideRepository overrideRepository,
                                   TransactionTemplate transactionTemplate, MeterRegistry meterRegistry,
                                   double maxRemovalRatio, int pageSize) {
         this.client = client;
         this.repository = repository;
+        this.overrideRepository = overrideRepository;
         this.transactionTemplate = transactionTemplate;
         this.maxRemovalRatio = maxRemovalRatio;
         this.pageSize = pageSize;
@@ -146,22 +160,43 @@ public class PublicLibraryListSynchronizer {
                 return Result.TOO_MANY_REMOVED;
             }
 
+            Map<String, PublicLibraryCoordOverride> overrides = overrideRepository.findAll().stream()
+                    .collect(Collectors.toMap(PublicLibraryCoordOverride::getLibCode, Function.identity()));
+
             List<PublicLibrary> added = new ArrayList<>();
             List<String> reactivated = new ArrayList<>();
+            List<String> coordJumps = new ArrayList<>();
+            List<String> overridesToRecheck = new ArrayList<>();
             for (DatanaruLibSrchResult raw : byCode.values()) {
                 DatanaruLibSrchResult r = fitColumns(raw);
                 PublicLibrary library = existingByCode.get(r.libCode());
+                PublicLibraryCoordOverride override = overrides.get(r.libCode());
+                Double lat = r.lat();
+                Double lon = r.lon();
+                if (override != null) {
+                    double moved = km(override.getDatanaruLat(), override.getDatanaruLon(), r.lat(), r.lon());
+                    if (moved > COORD_JUMP_WARN_KM) {
+                        overridesToRecheck.add(describe(r, moved));
+                    }
+                    lat = override.getLat();
+                    lon = override.getLon();
+                } else if (library != null) {
+                    double moved = km(library.getLat(), library.getLon(), r.lat(), r.lon());
+                    if (moved > COORD_JUMP_WARN_KM) {
+                        coordJumps.add(describe(r, moved));
+                    }
+                }
                 if (library != null) {
                     if (!library.isActive()) {
                         reactivated.add(r.libCode());
                     }
-                    library.refresh(r.name(), r.address(), r.lat(), r.lon(), r.regionName(), r.homepage(),
+                    library.refresh(r.name(), r.address(), lat, lon, r.regionName(), r.homepage(),
                             r.phone(), r.fax(), r.operatingHours(), r.closedDays());
                 } else if (r.libCode().length() <= LIB_CODE_MAX && r.name() != null && !r.name().isBlank()
-                        && r.lat() != null && r.lon() != null) {
+                        && lat != null && lon != null) {
                     added.add(PublicLibrary.builder()
                             .libCode(r.libCode()).name(r.name()).address(r.address())
-                            .lat(r.lat()).lon(r.lon()).regionName(r.regionName()).homepage(r.homepage())
+                            .lat(lat).lon(lon).regionName(r.regionName()).homepage(r.homepage())
                             .phone(r.phone()).fax(r.fax())
                             .operatingHours(r.operatingHours()).closedDays(r.closedDays())
                             .build());
@@ -182,6 +217,14 @@ public class PublicLibraryListSynchronizer {
                 log.info("공공도서관 비활성(정보나루 목록에서 빠짐): {}",
                         removed.stream().map(l -> l.getLibCode() + " " + l.getName()).toList());
             }
+            if (!coordJumps.isEmpty()) {
+                log.warn("공공도서관 좌표가 {}km 넘게 바뀜(정보나루 값 반영 — 이전이 아니라 정보나루 오류면 보존 좌표에 넣는다): {}",
+                        COORD_JUMP_WARN_KM, coordJumps);
+            }
+            if (!overridesToRecheck.isEmpty()) {
+                log.warn("보존 좌표 도서관의 정보나루 좌표가 고칠 때와 {}km 넘게 달라짐(보존 좌표 유지 — 정보나루가 고쳤는지 다시 확인): {}",
+                        COORD_JUMP_WARN_KM, overridesToRecheck);
+            }
             return Result.SUCCESS;
         });
     }
@@ -194,6 +237,18 @@ public class PublicLibraryListSynchronizer {
         return new DatanaruLibSrchResult(r.libCode(), fit(r.name(), 200), fit(r.address(), 500), r.lat(), r.lon(),
                 fit(r.regionName(), 100), fit(r.homepage(), 500), fit(r.phone(), 200), fit(r.fax(), 200),
                 fit(r.operatingHours(), 1000), fit(r.closedDays(), 1000));
+    }
+
+    /** 두 좌표 사이 거리(km). 한쪽이라도 없으면 0 — 비교할 수 없으니 경고하지 않는다 */
+    private static double km(Double lat1, Double lon1, Double lat2, Double lon2) {
+        if (lat1 == null || lon1 == null || lat2 == null || lon2 == null) {
+            return 0;
+        }
+        return DistanceCalculator.km(lat1, lon1, lat2, lon2);
+    }
+
+    private static String describe(DatanaruLibSrchResult r, double movedKm) {
+        return String.format(Locale.ROOT, "%s %s %.1fkm", r.libCode(), r.name(), movedKm);
     }
 
     private static String fit(String value, int max) {
