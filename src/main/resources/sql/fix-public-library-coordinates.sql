@@ -1,5 +1,7 @@
 -- 공공도서관 좌표 오류 수정 (카카오 지오코딩 기반)
 -- 2026-03-24
+-- [2026-12-01] 다시 실행하지 않는다. 이 고침은 11-03 목록 동기화가 되돌렸고, 지금은 V16(public_library_coord_override)이
+-- 대신한다. 이천 청미(141068) 줄은 틀린 값이다(정보나루 값이 맞음). 좌표를 고치려면 보존 표에 마이그레이션으로 넣는다.
 
 UPDATE public_library SET lat = 35.2013, lon = 126.8739, updated_at = CURRENT_TIMESTAMP WHERE lib_code = '129225'; -- 광주 북구 양산도서관
 UPDATE public_library SET lat = 37.4192, lon = 127.7546, updated_at = CURRENT_TIMESTAMP WHERE lib_code = '141282'; -- 양평군 양동도서관

@@ -5,6 +5,8 @@ import com.checkbook.client.datanaru.dto.DatanaruLibSrchPage;
 import com.checkbook.client.datanaru.dto.DatanaruLibSrchResult;
 import com.checkbook.common.config.JpaConfig;
 import com.checkbook.publiclibrary.domain.PublicLibrary;
+import com.checkbook.publiclibrary.domain.PublicLibraryCoordOverride;
+import com.checkbook.publiclibrary.repository.PublicLibraryCoordOverrideRepository;
 import com.checkbook.publiclibrary.repository.PublicLibraryRepository;
 import com.checkbook.publiclibrary.service.PublicLibraryListSynchronizer.Result;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -20,6 +22,7 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -41,12 +44,14 @@ import static org.mockito.Mockito.when;
 class PublicLibraryListSynchronizerIT {
 
     @Autowired PublicLibraryRepository repository;
+    @Autowired PublicLibraryCoordOverrideRepository overrideRepository;
     @Autowired PlatformTransactionManager transactionManager;
 
     /** 롤백되지 않는 시험이라 공유 H2(testdb)에 행을 남기지 않게 지운다 */
     @AfterEach
     void cleanUp() {
         repository.deleteAll();
+        overrideRepository.deleteAll();
     }
 
     @Test
@@ -63,7 +68,7 @@ class PublicLibraryListSynchronizerIT {
         DatanaruClient client = mock(DatanaruClient.class);
         when(client.libSrchPage(1, 100)).thenReturn(new DatanaruLibSrchPage(fetched.size(), fetched.size(), fetched));
         PublicLibraryListSynchronizer synchronizer = new PublicLibraryListSynchronizer(client, repository,
-                new TransactionTemplate(transactionManager), new SimpleMeterRegistry(), 0.10);
+                overrideRepository, new TransactionTemplate(transactionManager), new SimpleMeterRegistry(), 0.10);
 
         assertThat(synchronizer.sync()).isEqualTo(Result.SUCCESS);
 
@@ -74,6 +79,26 @@ class PublicLibraryListSynchronizerIT {
         assertThat(after.get("GONE").isActive()).isFalse();
         assertThat(after.get("NEW").isActive()).isTrue();
         assertThat(after).hasSize(11);
+    }
+
+    @Test
+    void 보존_좌표가_정보나루_좌표_대신_커밋된다() {
+        repository.deleteAll();
+        repository.save(lib("FIXED", "고친도서관"));
+        overrideRepository.save(PublicLibraryCoordOverride.builder().libCode("FIXED").lat(37.452).lon(127.0544)
+                .datanaruLat(37.433).datanaruLon(127.089).reason("시험").checkedAt(LocalDate.of(2026, 12, 1)).build());
+        List<DatanaruLibSrchResult> fetched = List.of(
+                new DatanaruLibSrchResult("FIXED", "고친도서관", "주소", 37.433, 127.089, "11", null, null, null, null, null));
+        DatanaruClient client = mock(DatanaruClient.class);
+        when(client.libSrchPage(1, 100)).thenReturn(new DatanaruLibSrchPage(1, 1, fetched));
+        PublicLibraryListSynchronizer synchronizer = new PublicLibraryListSynchronizer(client, repository,
+                overrideRepository, new TransactionTemplate(transactionManager), new SimpleMeterRegistry(), 0.10);
+
+        assertThat(synchronizer.sync()).isEqualTo(Result.SUCCESS);
+
+        PublicLibrary after = repository.findAll().getFirst();
+        assertThat(after.getLat()).isEqualTo(37.452);
+        assertThat(after.getLon()).isEqualTo(127.0544);
     }
 
     private static PublicLibrary lib(String code, String name) {
