@@ -35,6 +35,8 @@ interface Props {
   book: BookCandidate | null
   bookNotice: string | null
   summary: SummaryItem[]
+  /** 요약 위에 한 줄로 알릴 것(예: 전자책이라 일부 칸만 보임). 없으면 null */
+  notice?: string | null
   location: {
     granted: boolean
     loading: boolean
@@ -65,7 +67,7 @@ function Cover({ book }: { book: BookCandidate | null }) {
   )
 }
 
-export function BookPanel({ isbn13, book, bookNotice, summary, location, onReset, onNavigate }: Props) {
+export function BookPanel({ isbn13, book, bookNotice, summary, notice = null, location, onReset, onNavigate }: Props) {
   const year = book?.publishedAt?.match(/^(\d{4})/)?.[1]
 
   return (
@@ -105,9 +107,12 @@ export function BookPanel({ isbn13, book, bookNotice, summary, location, onReset
       <div className="mt-6 md:mt-7">
         <div className="flex flex-wrap items-baseline justify-between gap-1 mb-3">
           <h2 className="text-title font-bold text-ink-900">이 책을 읽는 방법</h2>
-          <p className="text-label md:text-meta text-ink-600">대출 · 구독 · 구매를 한눈에</p>
+          {/* 구매 카드가 없는 화면(전자책)에서 '구매'를 말하지 않는다 */}
+          <p className="text-label md:text-meta text-ink-600">{summary.some(item => item.href === '#buy') ? '대출 · 구독 · 구매를 한눈에' : '대출 · 구독을 한눈에'}</p>
         </div>
-        <ul role="list" aria-label="읽는 방법 비교" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-3">
+        {notice && <p className="mb-3 rounded-lg bg-ink-50 px-3 py-2 text-meta text-ink-700">{notice}</p>}
+        {/* 카드가 둘뿐이면(전자책) 넓은 화면에서도 두 칸 — 네 칸 격자에 두 장만 왼쪽에 몰리지 않게 */}
+        <ul role="list" aria-label="읽는 방법 비교" className={`grid grid-cols-2 ${summary.length > 2 ? 'lg:grid-cols-4' : ''} gap-2.5 md:gap-3`}>
           {summary.map(item => {
             const needsLocation = item.href === '#library' && location.needed && !location.granted
             const busy = needsLocation ? location.loading : item.tone === 'loading'

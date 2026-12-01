@@ -28,6 +28,7 @@ import { DetailSection, ExternalButton, GroupHeading, SectionNotice, SectionSkel
 import { elibSiteStatus, summarizeELibraries } from './detail/summary'
 import { isSafeUrl } from '../utils/url'
 import { isValidIsbn13 } from '../utils/isbn'
+import { isEbookCode, showsSection, type DetailSectionId } from '../utils/ebook.ts'
 
 interface Props {
   isbn13: string
@@ -341,6 +342,11 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
   const result = searchError ? null : searchResult
 
   const hasSavedElibs = savedElibIds.length > 0
+  // 전자책 코드(480…)를 고른 사람에게는 전자책에 맞는 칸(전자도서관·구독)만 보인다(utils/ebook.ts showsSection).
+  // 통합 검색을 기다리지 않고 번호로 정해 종이책 칸이 잠깐 비치지도 않게
+  const ebookOnly = isEbookCode(isbn13)
+  // 칸 이름은 좁은 타입으로 받아 오타를 tsc가 잡게 한다(요약 카드의 href만 문자열로 넘긴다)
+  const shows = (id: DetailSectionId) => showsSection(isbn13, id)
 
   // 통합 검색·카카오 조회가 모두 끝났는데도 책 제목이 없을 때. '없는 책'으로 단정하지 않는다 —
   // 호출 제한·장애·YES24 미등록을 구분해 책 패널에 이유를 보이고, 나머지 칸(도서관·중고 등)은 그대로 보여 준다
@@ -349,7 +355,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
     : null
 
   // 표준 ISBN이 아니면 도서관·매장 모두 위치로 풀 수 없다 — 그때만 위치를 묻지 않는다
-  const locationNeeded = libSection?.reason !== 'NON_STANDARD_ISBN'
+  const locationNeeded = (shows('library') || shows('stores')) && libSection?.reason !== 'NON_STANDARD_ISBN'
 
   // --- 한눈 요약(각 칸의 결과로 화면에서 계산) ---
   const loadingItem = { value: '확인 중', tone: 'loading' as const }
@@ -400,7 +406,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
   const yes24Url = resultReady && !newBookNotice && searchResult?.newBook && isSafeUrl(searchResult.newBook.productUrl)
     ? searchResult.newBook.productUrl : undefined
 
-  const summary: SummaryItem[] = [
+  const allSummary: SummaryItem[] = [
     { href: '#library', label: '공공도서관', ...librarySummary(),
       action: '도서관 목록 보기',
       note: '대출 정보는 전날 자료라 다를 수 있어요' },
@@ -418,6 +424,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
       note: '새 책 가격 · 중고는 별도 확인',
       externalUrl: yes24Url },
   ]
+  const summary = allSummary.filter(item => showsSection(isbn13, item.href.slice(1)))
 
   function handleSummaryNavigate(href: string) {
     if (href === '#elibrary' && displayBook && !hasSavedElibs) {
@@ -694,6 +701,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
         book={displayBook}
         bookNotice={bookInfoNotice}
         summary={summary}
+        notice={ebookOnly ? '전자책이라 전자도서관·구독 정보만 보여 드려요' : null}
         location={{
           granted: useLocation,
           loading: locLoading,
@@ -727,19 +735,21 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
         {/* ==================== 빌리기 ==================== */}
         <GroupHeading title="빌리기" desc="무료로 빌릴 수 있는 곳" />
         {/* 통합 검색을 기다리지 않는다 — 도서관 칸이 배치로 따로 찾는다 */}
-        <DetailSection
-          id="library"
-          icon={<LibraryIcon size={20} />}
-          title="공공도서관"
-          aside={
-            <span className="inline-flex items-center gap-1 text-label text-ink-600">
-              <ClockIcon size={14} />
-              전날 자료 기준
-            </span>
-          }
-        >
-          {libraryBody()}
-        </DetailSection>
+        {shows('library') && (
+          <DetailSection
+            id="library"
+            icon={<LibraryIcon size={20} />}
+            title="공공도서관"
+            aside={
+              <span className="inline-flex items-center gap-1 text-label text-ink-600">
+                <ClockIcon size={14} />
+                전날 자료 기준
+              </span>
+            }
+          >
+            {libraryBody()}
+          </DetailSection>
+        )}
 
         {elibLoading || (!displayBook && !bookInfoNotice) ? (
           <SectionSkeleton id="elibrary" rows={2} />
@@ -778,17 +788,21 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
         )}
 
         {/* ==================== 사기 ==================== */}
-        <GroupHeading title="사기" desc="새 책 · 중고 · 가까운 매장" />
-        {searchLoading ? (
-          <SectionSkeleton id="buy" rows={2} />
-        ) : (
-          <DetailSection id="buy" icon={<BookIcon size={20} />} title="새 책 · 중고">
-            {buyBody()}
-          </DetailSection>
+        {shows('buy') && (
+          <>
+            <GroupHeading title="사기" desc="새 책 · 중고 · 가까운 매장" />
+            {searchLoading ? (
+              <SectionSkeleton id="buy" rows={2} />
+            ) : (
+              <DetailSection id="buy" icon={<BookIcon size={20} />} title="새 책 · 중고">
+                {buyBody()}
+              </DetailSection>
+            )}
+          </>
         )}
 
         {/* 검색 중에도 둔다 — 위치를 허용하면 매장 요청이 다시 검색을 기다리지 않고 바로 나간다 */}
-        {usedSection?.reason !== 'NON_STANDARD_ISBN' && (
+        {shows('stores') && usedSection?.reason !== 'NON_STANDARD_ISBN' && (
           <DetailSection id="stores" icon={<StoreIcon size={20} />} title="가까운 알라딘 중고매장">
             {/* ISBN·위치가 바뀌면 다시 마운트 — 이전 목록이 새 조건에서 한 프레임이라도 보이지 않게 */}
             <OffStoreList
@@ -803,7 +817,8 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
         </div>
         </div>
         <p className="pt-6 text-caption text-ink-600">
-          정보 제공: 도서관 정보나루 · YES24 · 밀리의서재 · 각 전자도서관
+          {/* 전자책 화면엔 정보나루(도서관)·YES24(새 책) 칸이 없다 */}
+          정보 제공: {ebookOnly ? '밀리의서재 · 각 전자도서관' : '도서관 정보나루 · YES24 · 밀리의서재 · 각 전자도서관'}
         </p>
       </div>
 
