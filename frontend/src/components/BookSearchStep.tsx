@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { searchBooks } from '../api'
 import { toUserMessage } from '../api/errors.ts'
 import type { BookCandidate } from '../types'
+import { HIDDEN_PAGE_STREAK_LIMIT, isEbookCode, nextHiddenStreak, paperOnlyView } from '../utils/ebook.ts'
 import { FeaturedBooksSection } from './FeaturedBooksSection'
 import {
   BookIcon,
@@ -38,6 +39,26 @@ function saveHistory(query: string) {
     localStorage.setItem(HISTORY_KEY, JSON.stringify([query, ...prev].slice(0, MAX_HISTORY)))
   } catch {
     /* 최근 검색 없이 진행 */
+  }
+}
+
+// '종이책만 보기'는 이 브라우저에 기억한다 — 상세에서 돌아오거나 다음에 검색해도 켠 그대로(도서관을 찾는 사람이 매번 켜지 않게)
+const PAPER_ONLY_KEY = 'checkbook_paper_only'
+
+function readPaperOnly(): boolean {
+  try {
+    return localStorage.getItem(PAPER_ONLY_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function savePaperOnly(on: boolean) {
+  try {
+    if (on) localStorage.setItem(PAPER_ONLY_KEY, '1')
+    else localStorage.removeItem(PAPER_ONLY_KEY)
+  } catch {
+    /* 이번 화면에서만 적용 */
   }
 }
 
@@ -156,6 +177,9 @@ export function BookSearchStep({ onSelect }: Props) {
   const [submittedQuery, setSubmittedQuery] = useState(cached?.query ?? '')
   const [searched, setSearched] = useState(cached !== null)
   const [history, setHistory] = useState<string[]>(getHistory)
+  const [paperOnly, setPaperOnly] = useState(readPaperOnly)
+  // 보이는 행 없이 받은 쪽의 연속 수(utils/ebook.ts nextHiddenStreak). 상한에 닿으면 자동으로 더 받지 않는다
+  const [hiddenStreak, setHiddenStreak] = useState(0)
   const currentQueryRef = useRef(cached?.query ?? '')
   const sentinelRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -200,10 +224,12 @@ export function BookSearchStep({ onSelect }: Props) {
     setResults([])
     setPage(1)
     setIsEnd(false)
+    setHiddenStreak(0)
     try {
       const res = await searchBooks(q.trim(), 1, PAGE_SIZE)
       if (searchRequestRef.current !== requestId) return
       setResults(res.items)
+      setHiddenStreak(nextHiddenStreak(0, res.items, paperOnly))
       setTotalCount(res.pagination.totalCount)
       setIsEnd(res.pagination.isEnd)
       setPage(2)
@@ -227,6 +253,7 @@ export function BookSearchStep({ onSelect }: Props) {
       const res = await searchBooks(q, page, PAGE_SIZE)
       if (searchRequestRef.current !== requestId) return
       setResults(prev => [...prev, ...res.items])
+      setHiddenStreak(prev => nextHiddenStreak(prev, res.items, paperOnly))
       setTotalCount(res.pagination.totalCount)
       setIsEnd(res.pagination.isEnd)
       setPage(prev => prev + 1)
@@ -235,7 +262,7 @@ export function BookSearchStep({ onSelect }: Props) {
     } finally {
       if (searchRequestRef.current === requestId) setLoadingMore(false)
     }
-  }, [page, isEnd, loadingMore])
+  }, [page, isEnd, loadingMore, paperOnly])
 
   // IntersectionObserver: sentinel이 보이면 다음 페이지 로드
   useEffect(() => {
@@ -280,8 +307,23 @@ export function BookSearchStep({ onSelect }: Props) {
     setHistory([])
   }
 
+  function togglePaperOnly(on: boolean) {
+    setPaperOnly(on)
+    savePaperOnly(on)
+    setHiddenStreak(0)
+  }
+
+  function resumeLoading() {
+    setHiddenStreak(0)
+    loadMore()
+  }
+
   // 검색을 시작하면 큰 소개를 접고 검색칸만 위에 남긴다
   const compact = searched || loading || results.length > 0 || error !== null
+  // 전자책 구분은 480 코드만 확실하다(utils/ebook.ts). 다 숨겨져도 끝 감지 칸이 보여 다음 쪽을 이어 받는다
+  const view = paperOnlyView(results, paperOnly)
+  const showPaperToggle = searched && (view.hasEbooks || paperOnly)
+  const autoLoadPaused = paperOnly && !isEnd && hiddenStreak >= HIDDEN_PAGE_STREAK_LIMIT
 
   const searchForm = (
     <form onSubmit={handleSearch} role="search" className="flex gap-2" aria-busy={loading}>
@@ -422,6 +464,24 @@ export function BookSearchStep({ onSelect }: Props) {
           </div>
         )}
 
+        {/* 위 알림 영역(aria-live) 밖에 둔다 — 안에 있으면 쪽을 받을 때마다 제목부터 통째로 다시 읽힌다 */}
+        {compact && showPaperToggle && (
+          <div className="-mt-3 mb-4 flex flex-wrap items-center gap-x-3">
+            <label className="inline-flex min-h-10 items-center gap-2 text-meta text-ink-700 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={paperOnly}
+                onChange={e => togglePaperOnly(e.target.checked)}
+                className="h-4 w-4 accent-primary cursor-pointer"
+              />
+              종이책만 보기
+            </label>
+            <span role="status" className="text-label text-ink-600">
+              {view.hiddenEbooks > 0 ? `불러온 것 중 전자책 ${view.hiddenEbooks}권 숨김` : ''}
+            </span>
+          </div>
+        )}
+
         {loading && results.length === 0 && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
             <BookRowSkeleton />
@@ -444,8 +504,9 @@ export function BookSearchStep({ onSelect }: Props) {
         {/* 결과: 모바일 1열, PC 2열. 같은 책의 여러 판본을 고를 수 있게 제목 2줄 + 저자·출판사·연도 */}
         {results.length > 0 && (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            {results.map(book => {
+            {view.visible.map(book => {
               const year = publishedYear(book.publishedAt)
+              const ebook = isEbookCode(book.isbn13)
               return (
                 <button
                   key={book.isbn13}
@@ -460,6 +521,11 @@ export function BookSearchStep({ onSelect }: Props) {
                     </p>
                     <p className="mt-1 text-meta text-ink-600 truncate">{book.author}</p>
                     <p className="text-meta text-ink-500 truncate">
+                      {ebook && (
+                        <span className="mr-1.5 inline-flex items-center rounded px-1.5 text-label font-semibold text-ink-700 bg-ink-50 ring-1 ring-ink-200">
+                          전자책
+                        </span>
+                      )}
                       {[book.publisher, year].filter(Boolean).join(' · ')}
                     </p>
                   </div>
@@ -470,8 +536,21 @@ export function BookSearchStep({ onSelect }: Props) {
               )
             })}
 
+            {isEnd && view.visible.length === 0 && (
+              <p className="col-span-full text-center text-meta text-ink-600 py-6">
+                종이책 결과가 없어요. ‘종이책만 보기’를 끄면 전자책 {view.hiddenEbooks}권이 보여요
+              </p>
+            )}
+
+            {autoLoadPaused && !loadMoreError && (
+              <div className="col-span-full rounded-xl border border-ink-200 bg-white p-4 text-meta text-center">
+                <p className="text-ink-700">전자책만 이어져서 더 불러오기를 멈췄어요</p>
+                <button type="button" disabled={loadingMore} onClick={resumeLoading} className="mt-1 min-h-11 font-semibold text-primary underline underline-offset-4 cursor-pointer disabled:opacity-50">{loadingMore ? '불러오는 중' : '더 찾아보기'}</button>
+              </div>
+            )}
+
             {/* Sentinel + 로딩 표시 */}
-            {!isEnd && !loadMoreError && (
+            {!isEnd && !loadMoreError && !autoLoadPaused && (
               <div ref={sentinelRef} className="col-span-full py-2">
                 {loadingMore ? (
                   <div className="flex justify-center py-2 text-ink-400">
@@ -493,7 +572,7 @@ export function BookSearchStep({ onSelect }: Props) {
               </div>
             )}
 
-            {isEnd && results.length > PAGE_SIZE && (
+            {isEnd && results.length > PAGE_SIZE && view.visible.length > 0 && (
               <p className="col-span-full text-center text-label text-ink-600 py-3">
                 {/* 카카오는 전체 수(total_count)보다 적게 넘겨 볼 수 있다 — 끝났는데 남았으면 검색어를 좁히라고 안내 */}
                 {totalCount != null && totalCount > results.length
