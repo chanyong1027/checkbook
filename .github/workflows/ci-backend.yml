@@ -14,6 +14,8 @@ on:
       - 'gradlew'
       - '.github/workflows/ci-backend.yml'
       - 'deploy/alloy/config.alloy' # TraceIdLoggingIT가 실제 level 추출 식을 읽는다
+      - 'infra/domestic-route/allowed-origins.txt' # ElibraryRelayOpenMigrationV15Test가 경유 행과 대조한다
+      - 'infra/domestic-route/src/route.mjs'
   push:
     branches: [main]
     paths:
@@ -24,6 +26,8 @@ on:
       - 'gradlew'
       - '.github/workflows/ci-backend.yml'
       - 'deploy/alloy/config.alloy'
+      - 'infra/domestic-route/allowed-origins.txt'
+      - 'infra/domestic-route/src/route.mjs'
   workflow_dispatch:
 
 concurrency:
