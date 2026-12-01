@@ -2,11 +2,20 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { searchBooks } from '../api'
 import { toUserMessage } from '../api/errors.ts'
 import type { BookCandidate } from '../types'
-import { HIDDEN_PAGE_STREAK_LIMIT, isEbookCode, nextHiddenStreak, paperOnlyView } from '../utils/ebook.ts'
+import {
+  FORMAT_FILTER_KEY,
+  HIDDEN_PAGE_STREAK_LIMIT,
+  PAPER_ONLY_LEGACY_KEY,
+  formatView,
+  isEbookCode,
+  nextHiddenStreak,
+  carriedFormatFilter,
+  parseFormatFilter,
+  type FormatFilter,
+} from '../utils/ebook.ts'
 import { FeaturedBooksSection } from './FeaturedBooksSection'
 import {
   BookIcon,
-  CheckIcon,
   ChevronRightIcon,
   CloseIcon,
   HeadphonesIcon,
@@ -43,25 +52,26 @@ function saveHistory(query: string) {
   }
 }
 
-// '종이책만'은 이 브라우저에 기억한다 — 상세에서 돌아오거나 다음에 검색해도 켠 그대로(도서관을 찾는 사람이 매번 켜지 않게)
-const PAPER_ONLY_KEY = 'checkbook_paper_only'
-
-function readPaperOnly(): boolean {
+// '종이책' 거르기는 이 브라우저에 기억한다 — 상세에서 돌아오거나 다음에 검색해도 그대로(도서관을 찾는 사람이 매번 고르지 않게).
+// '전자책'은 지금 검색에만(utils/ebook.ts carriedFormatFilter)
+function readFormatFilter(): FormatFilter {
   try {
-    return localStorage.getItem(PAPER_ONLY_KEY) === '1'
+    return parseFormatFilter(localStorage.getItem(FORMAT_FILTER_KEY), localStorage.getItem(PAPER_ONLY_LEGACY_KEY))
   } catch {
-    return false
+    return 'all'
   }
 }
 
-function savePaperOnly(on: boolean) {
+function saveFormatFilter(filter: FormatFilter) {
   try {
-    if (on) localStorage.setItem(PAPER_ONLY_KEY, '1')
-    else localStorage.removeItem(PAPER_ONLY_KEY)
+    localStorage.setItem(FORMAT_FILTER_KEY, carriedFormatFilter(filter))
+    localStorage.removeItem(PAPER_ONLY_LEGACY_KEY)
   } catch {
     /* 이번 화면에서만 적용 */
   }
 }
+
+const FORMAT_LABEL: Record<FormatFilter, string> = { all: '전체', paper: '종이책', ebook: '전자책' }
 
 // 출판 연도만(판본 구분용). 형식이 낯설면 표시하지 않는다
 function publishedYear(publishedAt: string): string | null {
@@ -117,6 +127,8 @@ interface SearchCache {
   page: number
   isEnd: boolean
   totalCount: number | null
+  /** 이 검색에서 고른 거르기. 상세에서 돌아왔을 때 같은 검색이면 '전자책'도 유지한다(다음 검색엔 carriedFormatFilter) */
+  formatFilter: FormatFilter | null
 }
 
 const CANDIDATE_STRING_FIELDS = ['title', 'author', 'publisher', 'isbn13', 'coverUrl', 'publishedAt'] as const
@@ -156,7 +168,8 @@ function readSearchCache(): SearchCache | null {
     const safeResults = (cache.results as unknown[]).filter(isCachedCandidate).slice(0, SEARCH_CACHE_MAX_ITEMS)
     const safePage = Number.isInteger(cache.page) && cache.page >= 1 ? cache.page : 1
     const totalCount = Number.isInteger(cache.totalCount) && cache.totalCount >= safeResults.length ? cache.totalCount : null
-    return { query: cache.query, results: safeResults, page: safePage, isEnd: cache.isEnd === true, totalCount }
+    const formatFilter = cache.formatFilter === 'all' || cache.formatFilter === 'paper' || cache.formatFilter === 'ebook' ? cache.formatFilter : null
+    return { query: cache.query, results: safeResults, page: safePage, isEnd: cache.isEnd === true, totalCount, formatFilter }
   } catch {
     dropSearchCache()
     return null
@@ -178,7 +191,9 @@ export function BookSearchStep({ onSelect }: Props) {
   const [submittedQuery, setSubmittedQuery] = useState(cached?.query ?? '')
   const [searched, setSearched] = useState(cached !== null)
   const [history, setHistory] = useState<string[]>(getHistory)
-  const [paperOnly, setPaperOnly] = useState(readPaperOnly)
+  const [formatFilter, setFormatFilter] = useState<FormatFilter>(() => cached?.formatFilter ?? readFormatFilter())
+  // 요청이 오가는 중에 거르기를 바꿔도 응답 처리가 최신 값을 쓰게(연속 수 계산). 바꾸는 곳(chooseFormat·doSearch)이 함께 갱신한다
+  const formatFilterRef = useRef(formatFilter)
   // 보이는 행 없이 받은 쪽의 연속 수(utils/ebook.ts nextHiddenStreak). 상한에 닿으면 자동으로 더 받지 않는다
   const [hiddenStreak, setHiddenStreak] = useState(0)
   const currentQueryRef = useRef(cached?.query ?? '')
@@ -203,11 +218,12 @@ export function BookSearchStep({ onSelect }: Props) {
         page: Math.min(page, Math.ceil(SEARCH_CACHE_MAX_ITEMS / PAGE_SIZE) + 1),
         isEnd: results.length <= SEARCH_CACHE_MAX_ITEMS ? isEnd : false,
         totalCount,
+        formatFilter,
       }))
     } catch {
       // quota exceeded — ignore
     }
-  }, [results, query, page, isEnd, searched, totalCount])
+  }, [results, query, page, isEnd, searched, totalCount, formatFilter])
 
   async function doSearch(q: string) {
     if (!q.trim()) return
@@ -226,11 +242,15 @@ export function BookSearchStep({ onSelect }: Props) {
     setPage(1)
     setIsEnd(false)
     setHiddenStreak(0)
+    // '전자책'은 지금 검색에만 — 새 검색은 이어 갈 값(종이책·전체)으로 시작한다(utils/ebook.ts carriedFormatFilter)
+    const carried = carriedFormatFilter(formatFilterRef.current)
+    formatFilterRef.current = carried
+    setFormatFilter(carried)
     try {
       const res = await searchBooks(q.trim(), 1, PAGE_SIZE)
       if (searchRequestRef.current !== requestId) return
       setResults(res.items)
-      setHiddenStreak(nextHiddenStreak(0, res.items, paperOnly))
+      setHiddenStreak(nextHiddenStreak(0, res.items, formatFilterRef.current))
       setTotalCount(res.pagination.totalCount)
       setIsEnd(res.pagination.isEnd)
       setPage(2)
@@ -254,7 +274,7 @@ export function BookSearchStep({ onSelect }: Props) {
       const res = await searchBooks(q, page, PAGE_SIZE)
       if (searchRequestRef.current !== requestId) return
       setResults(prev => [...prev, ...res.items])
-      setHiddenStreak(prev => nextHiddenStreak(prev, res.items, paperOnly))
+      setHiddenStreak(prev => nextHiddenStreak(prev, res.items, formatFilterRef.current))
       setTotalCount(res.pagination.totalCount)
       setIsEnd(res.pagination.isEnd)
       setPage(prev => prev + 1)
@@ -263,7 +283,7 @@ export function BookSearchStep({ onSelect }: Props) {
     } finally {
       if (searchRequestRef.current === requestId) setLoadingMore(false)
     }
-  }, [page, isEnd, loadingMore, paperOnly])
+  }, [page, isEnd, loadingMore])
 
   // IntersectionObserver: sentinel이 보이면 다음 페이지 로드
   useEffect(() => {
@@ -281,7 +301,9 @@ export function BookSearchStep({ onSelect }: Props) {
 
     observer.observe(sentinel)
     return () => observer.disconnect()
-  }, [loadMore, loadMoreError, loading])
+    // hiddenStreak·formatFilter: 멈춤(autoLoadPaused)이 풀려 끝 감지 칸이 다시 생기면 관찰을 다시 붙인다 —
+    // 빠지면 멈춘 뒤 거르기를 바꿨을 때 회색 자리만 남고 더 불러오지 않는다(리뷰 재확인에서 잡음)
+  }, [loadMore, loadMoreError, loading, hiddenStreak, formatFilter])
 
   async function handleSearch(e: React.FormEvent) {
     e.preventDefault()
@@ -308,9 +330,10 @@ export function BookSearchStep({ onSelect }: Props) {
     setHistory([])
   }
 
-  function togglePaperOnly(on: boolean) {
-    setPaperOnly(on)
-    savePaperOnly(on)
+  function chooseFormat(filter: FormatFilter) {
+    formatFilterRef.current = filter
+    setFormatFilter(filter)
+    saveFormatFilter(filter)
     setHiddenStreak(0)
   }
 
@@ -322,9 +345,11 @@ export function BookSearchStep({ onSelect }: Props) {
   // 검색을 시작하면 큰 소개를 접고 검색칸만 위에 남긴다
   const compact = searched || loading || results.length > 0 || error !== null
   // 전자책 구분은 480 코드만 확실하다(utils/ebook.ts). 다 숨겨져도 끝 감지 칸이 보여 다음 쪽을 이어 받는다
-  const view = paperOnlyView(results, paperOnly)
-  const showPaperToggle = searched && (view.hasEbooks || paperOnly)
-  const autoLoadPaused = paperOnly && !isEnd && hiddenStreak >= HIDDEN_PAGE_STREAK_LIMIT
+  const view = formatView(results, formatFilter)
+  // 거르기는 불러온 목록에 전자책이 있을 때만. 고른 상태(전체 아님)면 전자책이 없어도 남겨 '전체'로 돌아갈 수 있게
+  const showFormatFilter = searched && (view.hasEbooks || formatFilter !== 'all')
+  const autoLoadPaused = formatFilter !== 'all' && !isEnd && hiddenStreak >= HIDDEN_PAGE_STREAK_LIMIT
+  const otherFormat = formatFilter === 'ebook' ? '종이책' : '전자책'
 
   const searchForm = (
     <form onSubmit={handleSearch} role="search" className="flex gap-2" aria-busy={loading}>
@@ -462,20 +487,31 @@ export function BookSearchStep({ onSelect }: Props) {
               <h1 className="min-w-0 flex-1 text-title md:text-heading font-bold text-ink-900 break-words">‘{submittedQuery}’ 검색 결과</h1>
               <span className="text-meta text-ink-600 tabular-nums">{loading ? '찾고 있어요' : error ? '검색을 완료하지 못했어요' : totalCount != null ? `${totalCount.toLocaleString()}권` : `${results.length}권 불러옴`}</span>
             </div>
-            <div className="mt-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-              <p className="min-w-0 flex-1 text-meta text-ink-600">표지·저자·출판연도를 확인하고 원하는 판본을 선택하세요.</p>
-              {showPaperToggle && (
-                <button
-                  type="button"
-                  aria-pressed={paperOnly}
-                  onClick={() => togglePaperOnly(!paperOnly)}
-                  className={`inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border px-4 text-meta font-semibold transition cursor-pointer ${
-                    paperOnly ? 'border-primary bg-primary text-white hover:bg-primary-dark' : 'border-ink-200 bg-white text-ink-700 hover:border-ink-400 hover:text-ink-900'
-                  }`}
-                >
-                  {paperOnly && <CheckIcon size={14} strokeWidth={2.4} />}
-                  종이책만
-                </button>
+            {/* 거르기(시안 build/mockup-ebook-filter.html '30px + 눌리는 영역 40px'):
+                아래 끝을 안내 문구 글자의 아래 끝에 맞춘다 — text-meta(14px/20px) 줄 상자 아래 끝은 글자보다 3px 아래라
+                items-end + mb-[3px](Pretendard 실측). 보이는 키 30px(칸 26px), 눌리는 높이는 칸마다 위아래 7px 넓혀 40px */}
+            {/* 안내 문구 폭이 10rem보다 좁아지는 작은 화면(실측: 360px 이하는 내려가고 375px부터 같은 줄)에서는 토글만 다음 줄 오른쪽으로 내린다 —
+                같은 줄에 두면 안내가 4줄로 접힌다(320px 실측) */}
+            <div className="mt-1.5 flex flex-wrap items-end justify-between gap-x-4 gap-y-2">
+              <p className="min-w-0 flex-1 basis-[10rem] break-keep text-meta text-ink-600">표지·저자·출판연도를 확인하고 원하는 판본을 선택하세요.</p>
+              {showFormatFilter && (
+                <div role="group" aria-label="종이책·전자책 거르기" className="mb-[3px] ml-auto inline-flex shrink-0 gap-0.5 rounded-full bg-ink-50 p-0.5 shadow-[inset_0_0_0_1px_theme(colors.ink.100)]">
+                  {(['all', 'paper', 'ebook'] as const).map(k => (
+                    <button
+                      key={k}
+                      type="button"
+                      aria-pressed={formatFilter === k}
+                      onClick={() => chooseFormat(k)}
+                      className={`relative min-h-[26px] whitespace-nowrap rounded-full px-[11px] text-label font-semibold transition-colors cursor-pointer after:absolute after:inset-x-0 after:-inset-y-[7px] after:content-[''] ${
+                        formatFilter === k
+                          ? 'bg-white text-ink-900 shadow-[0_1px_2px_rgba(25,31,40,0.12),0_0_0_1px_theme(colors.ink.200)]'
+                          : 'text-ink-600 hover:text-ink-900'
+                      }`}
+                    >
+                      {FORMAT_LABEL[k]}
+                    </button>
+                  ))}
+                </div>
               )}
             </div>
           </div>
@@ -537,13 +573,13 @@ export function BookSearchStep({ onSelect }: Props) {
 
             {isEnd && view.visible.length === 0 && (
               <p className="col-span-full text-center text-meta text-ink-600 py-6">
-                종이책 결과가 없어요. ‘종이책만’을 끄면 전자책 {view.hiddenEbooks}권이 보여요
+                {FORMAT_LABEL[formatFilter]} 결과가 없어요. ‘전체’를 누르면 {otherFormat} {view.hidden}권이 보여요
               </p>
             )}
 
             {autoLoadPaused && !loadMoreError && (
               <div className="col-span-full rounded-xl border border-ink-200 bg-white p-4 text-meta text-center">
-                <p className="text-ink-700">전자책만 이어져서 더 불러오기를 멈췄어요</p>
+                <p className="text-ink-700">{otherFormat}만 이어져서 더 불러오기를 멈췄어요</p>
                 <button type="button" disabled={loadingMore} onClick={resumeLoading} className="mt-1 min-h-11 font-semibold text-primary underline underline-offset-4 cursor-pointer disabled:opacity-50">{loadingMore ? '불러오는 중' : '더 찾아보기'}</button>
               </div>
             )}
