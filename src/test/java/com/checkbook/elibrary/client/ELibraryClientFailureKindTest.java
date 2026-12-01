@@ -26,7 +26,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 class ELibraryClientFailureKindTest {
 
     static Stream<ELibClient> clients() {
-        return Stream.of(new KyoboELibClient(), new BookcubeELibClient());
+        return Stream.of(new KyoboELibClient(null), new BookcubeELibClient());
     }
 
     @ParameterizedTest
@@ -56,7 +56,7 @@ class ELibraryClientFailureKindTest {
             server.enqueue(html("<ul class=\"book_resultList\"><li><span>제목 없음</span></li></ul>"));
             server.start();
 
-            assertThatThrownBy(() -> new KyoboELibClient().search(base(server), "자바"))
+            assertThatThrownBy(() -> new KyoboELibClient(null).search(base(server), "자바"))
                     .isInstanceOfSatisfying(ELibraryClientException.class,
                             e -> assertThat(e.kind()).isEqualTo(Kind.PARSE_FAILED));
         }
@@ -95,7 +95,7 @@ class ELibraryClientFailureKindTest {
             server.enqueue(new MockResponse().setResponseCode(404));
             server.start();
 
-            assertThatThrownBy(() -> new KyoboELibClient().search(base(server), "자바"))
+            assertThatThrownBy(() -> new KyoboELibClient(null).search(base(server), "자바"))
                     .isInstanceOfSatisfying(ELibraryClientException.class,
                             e -> assertThat(e.kind()).isEqualTo(Kind.ENDPOINT_NOT_FOUND));
         }
@@ -112,7 +112,7 @@ class ELibraryClientFailureKindTest {
             server.enqueue(new MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST));
             server.start();
 
-            assertThatThrownBy(() -> new KyoboELibClient().search(base(server), "자바"))
+            assertThatThrownBy(() -> new KyoboELibClient(null).search(base(server), "자바"))
                     .isInstanceOfSatisfying(ELibraryClientException.class,
                             e -> assertThat(e.kind()).isEqualTo(Kind.CONNECTION_FAILED));
         }

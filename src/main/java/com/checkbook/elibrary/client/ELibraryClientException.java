@@ -23,7 +23,12 @@ public class ELibraryClientException extends RuntimeException {
         HTTP_ERROR,
         TIMEOUT,
         /** 연결 거부·DNS·TLS 등 응답을 못 받음 */
-        CONNECTION_FAILED
+        CONNECTION_FAILED,
+        /**
+         * 국내 요청 경로 자체가 실패함(경로의 거절·차단·오류, 경로 주소에 연결 못 함, 약속 밖 응답) — 사이트 탓이 아니다.
+         * 경로를 거쳐 받은 사이트 쪽 실패는 위의 종류로 나눈다(결정 2026-11-29 카드 3)
+         */
+        RELAY_FAILED
     }
 
     private final Kind kind;

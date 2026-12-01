@@ -430,7 +430,32 @@ def build_rules():
                 "WHERE base_url ~* '^https?://<호스트>(:[0-9]+)?(/|$)' AND status = 'ACTIVE';`, "
                 "일부면 `WHERE id IN (<id>, ...)`",
                 "INACTIVE는 자동으로 돌아오지 않고 주간 확인에서도 빠진다 — 기간 미정 중단이면 재개 확인 날짜를 적어 둔다",
+                # 경유 행은 매주 1곳을 따로 본다(결정 2026-11-29 앱 연결 카드 3) — 도서관이 AWS 대역을 막기 시작한 것일 수 있다
+                "로그의 경로=RELAY면(국내 요청 경로 행) 이유와 상관없이 바로 INACTIVE로 내리지 않는다: 도서관이 AWS 대역을 "
+                "막았을 수 있다(대개 'robots에 닿지 않음: 국내 요청 경로: timeout·connect'나 timeout·http_error로 보인다). "
+                "이 PC 브라우저로 열려도 서울에서는 막혔을 수 있으니, 다음 주 결과와 "
+                "Explore(로그) `" + LOKI_APP + ' |= "국내 요청 경로"`를 함께 본다',
                 "참고: 1시간 뒤 오는 RESOLVED는 복구가 아니라 집계 창(1시간)이 지난 것",
+            ]),
+        # 국내 요청 경로(결정 2026-11-29 앱 연결 카드 5): 경로 자체의 실패만 센다(사이트 쪽 실패·읽기 시간 초과는 안 셈).
+        # 사용자 검색과 주간 계약 확인 모두 경로 클라이언트를 지나 이 카운터 하나로 본다. 경유 검색이 드물어(하루 몇 번)
+        # 비율이 아니라 1번이면 알린다 — 이유마다 평소 0이어야 하는 값이다(측정값 아님, PR ③ 뒤 2~4주 실제 횟수로 다시 본다)
+        Rule(
+            uid="cb-elibrary-route-failed", tier=INFO, title="국내 요청 경로 실패",
+            expr=increase("elibrary_route_failed_total", APP, "1h", by="reason") + " > 0",
+            summary="국내 요청 경로가 1시간 동안 " + COUNT + "번 {{ $labels.reason }}로 실패했습니다 — 경유 도서관(fetch_route = RELAY)만 "
+                    "실패로 보이고 다른 전자도서관은 그대로입니다",
+            runbook=[
+                "throttled: AWS 자동 차단(호출 급증) 또는 동시 실행 상한 — AWS 경보 메일을 보고 원인을 확인한 뒤 "
+                "infra/domestic-route/README.md '자동 차단 뒤 다시 켜기'(-Resume, 경보가 OK일 때만 켜짐)",
+                "forbidden: 서버 .env의 DOMESTIC_ROUTE_KEY와 함수 비밀이 다름(값을 화면에 찍지 말고 비교). "
+                "함수의 비밀 불일치 지표(DomesticRoute/Forbidden)도 올랐는지",
+                "not_allowed: DB elibrary.base_url(fetch_route = 'RELAY')과 infra/domestic-route/allowed-origins.txt 출처가 어긋남",
+                "connect·server_error: AWS 상태(서울 Lambda)·함수 로그 `aws logs tail /aws/lambda/domestic-route --since 1h "
+                "--region ap-northeast-2 --profile checkbook`, 서버 .env의 DOMESTIC_ROUTE_URL",
+                "bad_response: 함수와 앱의 약속(README '요청과 응답')이 어긋남 — 함수를 고쳐 배포했는지. "
+                "응답 본문이 오다 끊긴 것도 여기로 센다(한 번이면 일시 끊김, 이어지면 함수 로그의 응답 크기)",
+                "앱 로그: Explore(로그) `" + LOKI_APP + ' |= "국내 요청 경로 실패"`. 1시간 뒤 RESOLVED는 집계 창이 지난 것',
             ]),
         Rule(
             uid="cb-elibrary-contract-stale", tier=INFO, title="전자도서관 계약 확인 멈춤",

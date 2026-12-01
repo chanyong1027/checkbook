@@ -1,5 +1,6 @@
 package com.checkbook.elibrary.client;
 
+import com.checkbook.elibrary.domain.FetchRoute;
 import com.checkbook.elibrary.domain.VendorType;
 import com.checkbook.elibrary.dto.ELibrarySearchResponse;
 import lombok.extern.slf4j.Slf4j;
@@ -10,8 +11,10 @@ import org.jsoup.UnsupportedMimeTypeException;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -57,6 +60,16 @@ public class KyoboELibClient implements ELibClient {
     private static final Pattern CONTENT_CLICK_PATTERN = Pattern.compile(
             "fnContentClick\\(this,\\s*'([^']*)',\\s*'([^']*)',\\s*'([^']*)',\\s*'([^']*)'");
 
+    /** 국내 요청 경로. null(경로 없이 만든 시험·도구)이면 RELAY 행은 경로 실패 */
+    private final DomesticRouteClient domesticRoute;
+
+    // 생성자는 하나만 둔다 — 무인자 생성자가 있으면 @Autowired가 빠졌을 때 Spring이 그쪽을 골라 경유 행이 조용히 모두
+    // 실패한다(2차 리뷰 2). 하나면 경로 빈이 없을 때 기동이 멈춘다
+    @Autowired
+    public KyoboELibClient(DomesticRouteClient domesticRoute) {
+        this.domesticRoute = domesticRoute;
+    }
+
     @Override
     public VendorType getVendorType() {
         return VendorType.KYOBO;
@@ -71,8 +84,9 @@ public class KyoboELibClient implements ELibClient {
     }
 
     @Override
-    public List<ELibrarySearchResponse.ELibraryBook> search(String rawBaseUrl, String keyword, long deadlineNanos) {
-        return search(rawBaseUrl, keyword, null, deadlineNanos);
+    public List<ELibrarySearchResponse.ELibraryBook> search(String rawBaseUrl, FetchRoute route, String keyword,
+                                                            long deadlineNanos) {
+        return search(rawBaseUrl, route, keyword, null, deadlineNanos);
     }
 
     /**
@@ -80,22 +94,28 @@ public class KyoboELibClient implements ELibClient {
      *                      거절하면 {@link RedirectNotAllowedException}. 주간 계약 확인이 robots를 확인하려고 쓴다
      */
     public List<ELibrarySearchResponse.ELibraryBook> search(String rawBaseUrl, String keyword, Predicate<String> redirectGuard) {
-        return search(rawBaseUrl, keyword, redirectGuard, System.nanoTime() + DEFAULT_SITE_TIMEOUT.toNanos());
+        return search(rawBaseUrl, FetchRoute.DIRECT, keyword, redirectGuard);
     }
 
-    private List<ELibrarySearchResponse.ELibraryBook> search(String rawBaseUrl, String keyword,
+    /** 국내 요청 경로(RELAY)는 리다이렉트를 따라가지 않으므로 redirectGuard를 묻지 않는다 — 3xx는 HTTP 오류 */
+    public List<ELibrarySearchResponse.ELibraryBook> search(String rawBaseUrl, FetchRoute route, String keyword,
+                                                            Predicate<String> redirectGuard) {
+        return search(rawBaseUrl, route, keyword, redirectGuard, System.nanoTime() + DEFAULT_SITE_TIMEOUT.toNanos());
+    }
+
+    private List<ELibrarySearchResponse.ELibraryBook> search(String rawBaseUrl, FetchRoute route, String keyword,
                                                              Predicate<String> redirectGuard, long deadlineNanos) {
         // 끝 '/'가 남은 주소는 '//search'를 부른다(10-20 전수 조사 12곳). 갈래 주소도 이 값으로 만든다
         String baseUrl = stripTrailingSlashes(rawBaseUrl);
-        log.info("교보 전자도서관 검색: {}", baseUrl);
+        log.info("교보 전자도서관 검색: {}{}", baseUrl, route == FetchRoute.RELAY ? " (국내 요청 경로)" : "");
 
-        List<String> candidates = searchBases(baseUrl);
+        List<String> candidates = searchBases(baseUrl, route);
         IOException lastException = null;
 
         // 사이트 하나의 실패는 흔하고(1,964곳) 사람이 고칠 일이 아니라 WARN — ERROR는 알림 대상이라 쓰지 않는다
         for (String candidate : candidates) {
             try {
-                return doSearch(candidate, keyword, redirectGuard, deadlineNanos);
+                return doSearch(candidate, route, keyword, redirectGuard, deadlineNanos);
             } catch (HttpStatusException e) {
                 if (e.getStatusCode() == 404) {
                     log.debug("교보 전자도서관 404, 다음 경로 시도: {}", candidate);
@@ -138,11 +158,20 @@ public class KyoboELibClient implements ELibClient {
      * 앞이 404면 다음으로 간다. 주간 계약 확인이 robots.txt를 볼 때도 이 목록을 쓴다(부르는 주소와 확인한 주소가 같게)
      */
     public static List<String> searchBases(String rawBaseUrl) {
+        return searchBases(rawBaseUrl, FetchRoute.DIRECT);
+    }
+
+    /**
+     * 국내 요청 경로(RELAY) 행은 https 추측 갈래를 만들지 않는다 — 경로는 허용 목록의 출처(DB의 최종 주소)만 받아, 추측한
+     * https 출처는 사이트에 가 보지도 않고 거절된다(→ '주소 없음'이 경로 실패로 바뀜). 추측 갈래는 주소를 모르는 http 사이트를
+     * 위한 것이라 주소를 확인해 넣은 경유 행에는 필요 없다(앱 연결 카드 1)
+     */
+    public static List<String> searchBases(String rawBaseUrl, FetchRoute route) {
         String baseUrl = stripTrailingSlashes(rawBaseUrl);
         List<String> candidates = new ArrayList<>();
         candidates.add(baseUrl);
         candidates.add(baseUrl + "/elibrary-front");
-        if (baseUrl.startsWith("http://")) {
+        if (route == FetchRoute.DIRECT && baseUrl.startsWith("http://")) {
             String httpsBase = "https" + baseUrl.substring(4);
             candidates.add(httpsBase + "/elibrary-front");
         }
@@ -161,15 +190,44 @@ public class KyoboELibClient implements ELibClient {
     // 한계: Jsoup은 요청 하나 안에서도 연결 대기(T) 뒤 첫 응답 대기(T/2)를 따로 재 최대 약 1.5배까지 갈 수 있고(DNS는 안 묶임),
     // Jsoup이 리다이렉트를 따라갈 때(사용자 검색)는 홉마다 시간 제한을 새로 받는다(최대 20홉). 교보 사이트는 대개 0~2홉이라
     // 받아들였다 — 홉까지 묶으려면 계약 확인처럼 수동 리다이렉트(getFollowingAllowedRedirects)를 쓰면 된다(1차 리뷰 3)
-    private List<ELibrarySearchResponse.ELibraryBook> doSearch(String searchBase, String keyword,
+    private List<ELibrarySearchResponse.ELibraryBook> doSearch(String searchBase, FetchRoute route, String keyword,
                                                                 Predicate<String> redirectGuard, long deadlineNanos)
             throws IOException {
         String url = searchUrl(searchBase, keyword);
-        Document document = redirectGuard == null
-                ? Jsoup.connect(url).headers(HEADERS).timeout(ELibClient.remainingMillis(deadlineNanos)).get()
-                : getFollowingAllowedRedirects(url, redirectGuard, deadlineNanos);
+        Document document;
+        if (route == FetchRoute.RELAY) {
+            document = getViaDomesticRoute(url, deadlineNanos);
+        } else if (redirectGuard == null) {
+            document = Jsoup.connect(url).headers(HEADERS).timeout(ELibClient.remainingMillis(deadlineNanos)).get();
+        } else {
+            document = getFollowingAllowedRedirects(url, redirectGuard, deadlineNanos);
+        }
 
         return parseResults(document, searchBase);
+    }
+
+    /**
+     * 국내 요청 경로로 받은 대상 응답을 직접 요청과 같은 예외로 바꾼다 — 그래야 갈래·실패 종류 처리가 같다:
+     * 200 외 상태는 HttpStatusException(404면 다음 갈래), HTML이 아니면 UnsupportedMimeTypeException, 대상 쪽 오류는 그 종류.
+     * 경로 자체의 실패는 DomesticRouteClient가 RELAY_FAILED로 던진다(갈래를 더 보지 않는다 — 다음 갈래도 같은 경로를 탄다).
+     * 리다이렉트는 따라가지 않는다(3xx → HTTP 오류). 파싱 기준 주소는 경로 주소가 아니라 대상 주소다
+     */
+    private Document getViaDomesticRoute(String url, long deadlineNanos) throws IOException {
+        if (domesticRoute == null) {
+            throw new ELibraryClientException(ELibraryClientException.Kind.RELAY_FAILED, "국내 요청 경로 설정 없음");
+        }
+        DomesticRouteClient.Relayed relayed = domesticRoute.get(url, deadlineNanos);
+        if (relayed.upstreamError() != null) {
+            throw new ELibraryClientException(relayed.upstreamErrorKind(),
+                    "교보 전자도서관 접속 실패(국내 요청 경로: " + relayed.upstreamError() + ")");
+        }
+        if (relayed.status() < 200 || relayed.status() >= 300) {
+            throw new HttpStatusException("국내 요청 경로로 받은 대상 응답 " + relayed.status(), relayed.status(), url);
+        }
+        if (!isHtmlType(relayed.contentType())) {
+            throw new UnsupportedMimeTypeException("HTML이 아닌 응답", relayed.contentType(), url);
+        }
+        return Jsoup.parse(new ByteArrayInputStream(relayed.body()), relayed.charset(), url);
     }
 
     // Jsoup에 리다이렉트를 맡기면 어디로 갔는지 묻지 못한다 — 한 번씩 받아 다음 주소를 물은 뒤 따라간다.
@@ -225,10 +283,14 @@ public class KyoboELibClient implements ELibClient {
 
     // get()(ignoreContentType=false)과 같은 기준: text/*·xml(+xml 접미 포함, 대소문자 무시)이 아니면 HTML 아님
     private static void requireHtml(Connection.Response response, String url) throws UnsupportedMimeTypeException {
-        String type = response.contentType() == null ? null : response.contentType().toLowerCase(java.util.Locale.ROOT);
-        if (type != null && !type.startsWith("text/") && !type.matches("application/([\\w.-]+\\+)?xml.*")) {
-            throw new UnsupportedMimeTypeException("HTML이 아닌 응답", type, url);
+        if (!isHtmlType(response.contentType())) {
+            throw new UnsupportedMimeTypeException("HTML이 아닌 응답", response.contentType(), url);
         }
+    }
+
+    private static boolean isHtmlType(String contentType) {
+        String type = contentType == null ? null : contentType.toLowerCase(java.util.Locale.ROOT);
+        return type == null || type.startsWith("text/") || type.matches("application/([\\w.-]+\\+)?xml.*");
     }
 
     private List<ELibrarySearchResponse.ELibraryBook> parseResults(Document document, String baseUrl) {

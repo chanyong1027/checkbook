@@ -1,8 +1,11 @@
 package com.checkbook.elibrary.contract;
 
+import com.checkbook.elibrary.client.DomesticRouteClient;
+import com.checkbook.elibrary.client.ELibraryClientException;
 import com.checkbook.elibrary.client.KyoboELibClient;
 import org.jsoup.Connection;
 import org.jsoup.Jsoup;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -12,7 +15,11 @@ import java.net.NoRouteToHostException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.UnknownHostException;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Locale;
+import java.util.concurrent.TimeUnit;
 import javax.net.ssl.SSLException;
 import java.time.Duration;
 
@@ -29,13 +36,21 @@ public class RobotsTxtFetcher {
     private static final int MAX_BYTES = 500 * 1024;
 
     private final int timeoutMs;
+    private final DomesticRouteClient domesticRoute;
 
-    public RobotsTxtFetcher() {
-        this(Duration.ofSeconds(10));
+    // 무인자 생성자를 두지 않는다 — @Autowired가 빠지면 Spring이 그쪽을 골라 경유 행 robots가 조용히 실패한다(2차 리뷰 2)
+    @Autowired
+    public RobotsTxtFetcher(DomesticRouteClient domesticRoute) {
+        this(Duration.ofSeconds(10), domesticRoute);
     }
 
     RobotsTxtFetcher(Duration timeout) {
+        this(timeout, null);
+    }
+
+    RobotsTxtFetcher(Duration timeout, DomesticRouteClient domesticRoute) {
         this.timeoutMs = (int) timeout.toMillis();
+        this.domesticRoute = domesticRoute;
     }
 
     /**
@@ -81,6 +96,48 @@ public class RobotsTxtFetcher {
         } catch (RuntimeException e) {
             // 주소 오류 등 — 한 사이트의 예외가 그 주 확인 전체를 멈추지 않게
             return Result.unreachable(describe(e), false);
+        }
+    }
+
+    /**
+     * 국내 요청 경로(RELAY) 행의 출처 robots.txt를 경로로 받는다(경로가 받는 경로에 /robots.txt가 있다). 해석은 {@link #fetch}와 같고,
+     * 경로는 리다이렉트를 따라가지 않아 3xx는 닿지 않음이다(11-29 시험: 경유 대상 33곳의 robots는 모두 404).
+     * 대상 쪽 dns·connect·tls 실패는 서버 없음으로 본다.
+     *
+     * @throws ELibraryClientException 경로 자체의 실패(RELAY_FAILED) — robots를 판정하지 못했으니 부르는 쪽이 그 사이트를 건너뛴다
+     */
+    public Result fetchViaRoute(String origin) {
+        if (domesticRoute == null) {
+            throw new ELibraryClientException(ELibraryClientException.Kind.RELAY_FAILED, "국내 요청 경로 설정 없음");
+        }
+        DomesticRouteClient.Relayed relayed;
+        try {
+            relayed = domesticRoute.get(origin + "/robots.txt", System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs));
+        } catch (ELibraryClientException e) {
+            if (e.kind() == ELibraryClientException.Kind.TIMEOUT) {
+                return Result.unreachable("국내 요청 경로 응답 시간 초과", false);
+            }
+            throw e;
+        }
+        if (relayed.upstreamError() != null) {
+            return Result.unreachable("국내 요청 경로: " + relayed.upstreamError(), relayed.upstreamServerAbsent());
+        }
+        int status = relayed.status();
+        if (status >= 200 && status < 300) {
+            byte[] body = relayed.body().length > MAX_BYTES ? Arrays.copyOf(relayed.body(), MAX_BYTES) : relayed.body();
+            return Result.found(RobotsTxt.parse(new String(body, charsetOf(relayed.charset()))));
+        }
+        if (status >= 400 && status < 500) {
+            return Result.found(RobotsTxt.ALLOW_ALL);
+        }
+        return Result.unreachable("http " + status, false);
+    }
+
+    private static Charset charsetOf(String name) {
+        try {
+            return name == null ? StandardCharsets.UTF_8 : Charset.forName(name);
+        } catch (IllegalArgumentException e) {
+            return StandardCharsets.UTF_8;
         }
     }
 

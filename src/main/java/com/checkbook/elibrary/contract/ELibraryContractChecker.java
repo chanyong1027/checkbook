@@ -7,6 +7,7 @@ import com.checkbook.elibrary.client.ELibraryClientException;
 import com.checkbook.elibrary.client.KyoboELibClient;
 import com.checkbook.elibrary.domain.ELibrary;
 import com.checkbook.elibrary.domain.ELibraryStatus;
+import com.checkbook.elibrary.domain.FetchRoute;
 import com.checkbook.elibrary.domain.VendorType;
 import com.checkbook.elibrary.repository.ELibraryRepository;
 import io.micrometer.core.instrument.Counter;
@@ -35,6 +36,10 @@ import java.util.function.Consumer;
  *   <li>다시 봤더니 괜찮거나 처음부터 1곳만 실패했으면 그 사이트들이 고장 후보 — 사람이 정리(INACTIVE·주소 수정)</li>
  *   <li>robots가 막은 곳·하루 상한·동시 자리가 없는 곳은 세지 않고 다른 곳을 뽑는다(자동 수집은 robots를 따른다).
  *       검색이 리다이렉트되면 다음 주소도 robots로 확인한 뒤에만 따라간다</li>
+ *   <li>국내 요청 경로(RELAY) 행은 무작위 후보에서 빼고, 판정이 끝난 뒤 1곳을 따로 본다(무작위로는 약 1,600곳 중 33곳이라 거의
+ *       안 뽑히고, 뽑히면 실패 원인(AWS 대역 차단·경로)이 더 있어 과반 판정을 기울인다). robots·검색 모두 경로로 보고,
+ *       실패면 같은 "사이트 고장 후보"로 알린다. 경로 자체가 실패하면(RELAY_FAILED) 사이트를 판정하지 못한 것이라 세지 않는다
+ *       — 경로 실패는 경로 클라이언트의 카운터로 따로 알린다(결정 2026-11-29 앱 연결 카드 3, 1차 리뷰 2)</li>
  * </ul>
  * 결과는 지표(elibrary.contract.*)로 내보내고 Grafana 규칙이 Slack으로 알린다. 사이트 이름은 WARN 로그에 남긴다.
  */
@@ -48,6 +53,8 @@ public class ELibraryContractChecker {
     static final int FAILURES_TO_RECHECK = 2;
     // robots_disallowed 값을 채우기 전에는 후보 대부분이 robots에 막혀 여러 번 뽑는다 — 한 번에 찔러 보는 곳의 상한
     static final int MAX_SITE_ATTEMPTS = 30;
+    // 따로 보는 경유 행이 robots에 막혔거나 자리·상한이 없을 때 다른 경유 행을 찔러 보는 상한
+    static final int RELAY_SITE_ATTEMPTS = 3;
     // 동시 자리를 기다리는 시간. 사용자 검색의 대기 상한(elibrary.slot-wait-timeout)과 따로 두는 주간 확인 전용 값
     private static final long SLOT_WAIT_MS = 15_000;
     private static final List<String> RESULTS = List.of("pass", "site_failure", "vendor_failure", "undetermined");
@@ -68,7 +75,16 @@ public class ELibraryContractChecker {
         }
     }
 
-    public record Report(String result, List<SiteCheck> checks, List<SiteCheck> failedSites) {
+    /** @param relayCheck 따로 본 경유 행 1곳(경유 행이 없거나 하나도 보지 못했으면 null) */
+    public record Report(String result, List<SiteCheck> checks, List<SiteCheck> failedSites, SiteCheck relayCheck) {
+
+        Report(String result, List<SiteCheck> checks, List<SiteCheck> failedSites) {
+            this(result, checks, failedSites, null);
+        }
+
+        Report withRelayCheck(SiteCheck relayCheck) {
+            return new Report(result, checks, failedSites, relayCheck);
+        }
     }
 
     private final ELibraryRepository repository;
@@ -109,7 +125,9 @@ public class ELibraryContractChecker {
         List<ELibrary> candidates = new ArrayList<>(repository
                 .findAllByStatusAndVendorTypeAndLoginRequiredFalseAndRobotsDisallowedFalse(ELibraryStatus.ACTIVE, VendorType.KYOBO));
         shuffle.accept(candidates);
-        Picker picker = new Picker(candidates.iterator());
+        List<ELibrary> direct = candidates.stream().filter(library -> library.getFetchRoute() == FetchRoute.DIRECT).toList();
+        List<ELibrary> relay = candidates.stream().filter(library -> library.getFetchRoute() == FetchRoute.RELAY).toList();
+        Picker picker = new Picker(direct.iterator());
 
         List<SiteCheck> first = picker.nextBatch();
         if (Thread.currentThread().isInterrupted()) {
@@ -140,7 +158,54 @@ public class ELibraryContractChecker {
             }
         }
         record(report);
-        return report;
+        if (Thread.currentThread().isInterrupted()) {
+            return report;
+        }
+        // 업체 공통 장애 주에는 경유 행도 같은 이유로 깨진다 — 따로 보면 "업체 공통 장애는 아님"이라는 고장 후보 알림이 함께
+        // 울려 헷갈린다(2차 리뷰 4)
+        if (report.result().equals("vendor_failure")) {
+            log.info("전자도서관 계약 확인(경유 행): 업체 공통 장애 의심 주라 따로 보지 않음");
+            return report;
+        }
+        return report.withRelayCheck(checkRelaySite(relay));
+    }
+
+    /** 경유 행 1곳을 과반 판정과 따로 본다. 경로가 실패하면 더 찔러 보지 않는다(다른 경유 행도 같은 경로를 탄다) */
+    private SiteCheck checkRelaySite(List<ELibrary> relayCandidates) {
+        // 무작위 판정(nextBatch)처럼 스킴·호스트가 없는 주소는 뺀다 — robots 출처를 만들다 예외가 나 run() 밖으로 샌다(외부 검증 6)
+        List<ELibrary> relayRows = relayCandidates.stream().filter(library -> hostOf(library.getBaseUrl()) != null).toList();
+        if (relayRows.size() < relayCandidates.size()) {
+            log.warn("전자도서관 계약 확인(경유 행): 주소를 읽지 못한 경유 행 {}곳을 뺌", relayCandidates.size() - relayRows.size());
+        }
+        if (relayRows.isEmpty()) {
+            return null;
+        }
+        Picker picker = new Picker(relayRows.iterator());
+        for (int attempt = 0; attempt < RELAY_SITE_ATTEMPTS && picker.remaining.hasNext()
+                && !Thread.currentThread().isInterrupted(); attempt++) {
+            ELibrary library = picker.remaining.next();
+            SiteCheck check = picker.check(library);
+            // 앱 종료(shutdownNow)로 끊긴 요청은 사이트 탓이 아니다 — 고장 후보로 세지 않는다(외부 검증 6)
+            if (Thread.currentThread().isInterrupted()) {
+                log.info("전자도서관 계약 확인(경유 행): 앱 종료로 중단, 판정하지 않음(id={})", library.getId());
+                return null;
+            }
+            if (check != null) {
+                log.info("전자도서관 계약 확인(경유 행): id={}, name={}, 판정={}, 이유={}",
+                        library.getId(), library.getName(), check.verdict(), check.detail());
+                if (check.failed()) {
+                    siteFailed.increment();
+                    warnSiteFailure(check);
+                }
+                return check;
+            }
+            if (picker.relayFailed > 0) {
+                log.warn("전자도서관 계약 확인(경유 행): 국내 요청 경로가 실패해 경유 행을 판정하지 못함(id={})", library.getId());
+                return null;
+            }
+        }
+        log.info("전자도서관 계약 확인(경유 행): 볼 곳을 찾지 못함(robots 막힘 {}, 상한 {})", picker.robotsBlocked, picker.limited);
+        return null;
     }
 
     // 앱 종료(shutdownNow) 중이면 자리 대기가 곧바로 끝나 '상한'으로 잘못 세어진다 — 판정 없이 끝내고 기록하지 않는다
@@ -165,11 +230,16 @@ public class ELibraryContractChecker {
         }
         for (SiteCheck failed : report.failedSites()) {
             siteFailed.increment();
-            log.warn("전자도서관 사이트 고장 후보: id={}, name={}, base_url={}, 판정={}, 이유={}",
-                    failed.library().getId(), failed.library().getName(), failed.library().getBaseUrl(),
-                    failed.verdict(), failed.detail());
+            warnSiteFailure(failed);
         }
         log.info("전자도서관 계약 확인 완료: result={}, 사이트: {}", report.result(), describe(report.checks()));
+    }
+
+    // 알림 안내문(rules.py cb-elibrary-site-broken)이 이 문구로 찾는다. 경유 행(RELAY)이면 도서관이 AWS 대역을 막았을 수 있다
+    private static void warnSiteFailure(SiteCheck failed) {
+        log.warn("전자도서관 사이트 고장 후보: id={}, name={}, base_url={}, 판정={}, 이유={}, 경로={}",
+                failed.library().getId(), failed.library().getName(), failed.library().getBaseUrl(),
+                failed.verdict(), failed.detail(), failed.library().getFetchRoute());
     }
 
     private static String describe(List<SiteCheck> checks) {
@@ -193,6 +263,7 @@ public class ELibraryContractChecker {
         private int attempts;
         private int robotsBlocked;
         private int limited;
+        private int relayFailed;
 
         Picker(Iterator<ELibrary> remaining) {
             this.remaining = remaining;
@@ -227,6 +298,11 @@ public class ELibraryContractChecker {
             } catch (IllegalArgumentException e) {
                 // 주소로 검색 URL을 만들지 못함(정리되지 않은 행) — 앱 검색도 실패할 사이트다
                 return new SiteCheck(library, Verdict.UNREACHABLE, "주소 오류: " + e.getMessage());
+            } catch (ELibraryClientException e) {
+                if (e.kind() != ELibraryClientException.Kind.RELAY_FAILED) {
+                    throw e;
+                }
+                return relaySkipped(library, "robots");
             }
             if (robotsSkip != null) {
                 if (robotsSkip.isEmpty()) {
@@ -248,7 +324,7 @@ public class ELibraryContractChecker {
                 return null;
             }
             try {
-                client.search(library.getBaseUrl(), KEYWORD, this::mayFollow);
+                client.search(library.getBaseUrl(), library.getFetchRoute(), KEYWORD, this::mayFollow);
                 return new SiteCheck(library, Verdict.OK, "");
             } catch (KyoboELibClient.RedirectNotAllowedException e) {
                 robotsBlocked++;
@@ -256,6 +332,9 @@ public class ELibraryContractChecker {
                         library.getId(), e.getMessage());
                 return null;
             } catch (ELibraryClientException e) {
+                if (e.kind() == ELibraryClientException.Kind.RELAY_FAILED) {
+                    return relaySkipped(library, "검색");
+                }
                 return new SiteCheck(library, verdictOf(e.kind()), e.kind().name().toLowerCase(Locale.ROOT));
             } catch (RuntimeException e) {
                 // 클라이언트가 분류하지 못한 예외는 처음 보는 화면에서 파서가 넘어진 경우가 대부분이다
@@ -265,15 +344,23 @@ public class ELibraryContractChecker {
             }
         }
 
+        // 경로 자체의 실패는 사이트를 판정하지 못한 것이다 — 고장 후보로 세지 않는다(경로 실패 알림은 따로 온다)
+        private SiteCheck relaySkipped(ELibrary library, String stage) {
+            relayFailed++;
+            log.info("전자도서관 계약 확인: id={} {} 중 국내 요청 경로가 실패해 건너뜀", library.getId(), stage);
+            return null;
+        }
+
         /**
          * 앱이 부를 갈래 주소마다 그 출처의 robots로 본다(survey.py와 같은 규칙).
          * null = 검색해도 됨, "" = 건너뜀(막힘), 그 밖 = 닿지 않음(이유)
          */
         private String robotsVerdict(ELibrary library) {
-            List<String> bases = KyoboELibClient.searchBases(library.getBaseUrl());
+            FetchRoute route = library.getFetchRoute();
+            List<String> bases = KyoboELibClient.searchBases(library.getBaseUrl(), route);
             for (int i = 0; i < bases.size(); i++) {
                 URI url = URI.create(KyoboELibClient.searchUrl(bases.get(i), KEYWORD));
-                RobotsTxtFetcher.Result robots = robotsFor(url);
+                RobotsTxtFetcher.Result robots = robotsFor(url, route);
                 if (!robots.reachable()) {
                     if (i == 0) {
                         return "robots에 닿지 않음: " + robots.detail();
@@ -299,16 +386,19 @@ public class ELibraryContractChecker {
                 if (url.getScheme() == null || url.getRawAuthority() == null) {
                     return false;
                 }
-                RobotsTxtFetcher.Result robots = robotsFor(url);
+                // 경로(RELAY)는 리다이렉트를 따라가지 않아 여기 오는 것은 직접 요청뿐이다
+                RobotsTxtFetcher.Result robots = robotsFor(url, FetchRoute.DIRECT);
                 return robots.reachable() && robots.robots().allows(pathAndQuery(url));
             } catch (IllegalArgumentException e) {
                 return false;
             }
         }
 
-        private RobotsTxtFetcher.Result robotsFor(URI url) {
+        // 경로 실패(RELAY_FAILED)는 던지고 기억하지 않는다
+        private RobotsTxtFetcher.Result robotsFor(URI url, FetchRoute route) {
             String origin = url.getScheme().toLowerCase(Locale.ROOT) + "://" + url.getRawAuthority().toLowerCase(Locale.ROOT);
-            return robotsByOrigin.computeIfAbsent(origin, robotsFetcher::fetch);
+            return robotsByOrigin.computeIfAbsent(route + " " + origin,
+                    key -> route == FetchRoute.RELAY ? robotsFetcher.fetchViaRoute(origin) : robotsFetcher.fetch(origin));
         }
 
         private static String pathAndQuery(URI url) {
@@ -320,7 +410,8 @@ public class ELibraryContractChecker {
     private static Verdict verdictOf(ELibraryClientException.Kind kind) {
         return switch (kind) {
             case STRUCTURE_CHANGED, PARSE_FAILED, ENDPOINT_NOT_FOUND -> Verdict.TEMPLATE_SUSPECT;
-            case HTTP_ERROR, TIMEOUT, CONNECTION_FAILED -> Verdict.UNREACHABLE;
+            // RELAY_FAILED는 check()가 먼저 건너뛴다 — 여기 오지 않는다
+            case HTTP_ERROR, TIMEOUT, CONNECTION_FAILED, RELAY_FAILED -> Verdict.UNREACHABLE;
         };
     }
 

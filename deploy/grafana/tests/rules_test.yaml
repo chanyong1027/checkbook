@@ -417,6 +417,8 @@ tests:
         values: '0x30'
       - series: 'elibrary_contract_site_failed_total{job="checkbook-app", slot="blue"}'
         values: '0x30'
+      - series: 'elibrary_route_failed_total{job="checkbook-app", slot="blue", reason="connect"}'
+        values: '0x30'
       - series: 'public_library_sync_total{job="checkbook-app", slot="blue", result="success"}'
         values: '0x30'
       - series: 'external_budget_limit{job="checkbook-app", slot="blue", provider="yes24", kind="block"}'
@@ -638,6 +640,25 @@ tests:
         alertname: cb-elibrary-site-broken
         exp_alerts:
           - exp_labels: {tier: info}
+
+  - name: 국내 요청 경로가 한 번이라도 실패하면 이유별로 울리고, 실패가 없으면 조용하다
+    interval: 1m
+    input_series:
+      - series: 'elibrary_route_failed_total{job="checkbook-app", slot="blue", reason="throttled"}'
+        values: '0x9 1x80'
+      - series: 'elibrary_route_failed_total{job="checkbook-app", slot="blue", reason="forbidden"}'
+        values: '0x90'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: cb-elibrary-route-failed
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: cb-elibrary-route-failed
+        exp_alerts:
+          - exp_labels: {tier: info, reason: throttled}
+      - eval_time: 80m
+        alertname: cb-elibrary-route-failed
+        exp_alerts: []
 
   - name: 확인이 8일 넘게 안 돌면 울리되, 지표가 생긴 지 7일이 안 됐으면 판단하지 않는다
     interval: 1h
