@@ -6,6 +6,7 @@ import { HIDDEN_PAGE_STREAK_LIMIT, isEbookCode, nextHiddenStreak, paperOnlyView 
 import { FeaturedBooksSection } from './FeaturedBooksSection'
 import {
   BookIcon,
+  CheckIcon,
   ChevronRightIcon,
   CloseIcon,
   HeadphonesIcon,
@@ -42,7 +43,7 @@ function saveHistory(query: string) {
   }
 }
 
-// '종이책만 보기'는 이 브라우저에 기억한다 — 상세에서 돌아오거나 다음에 검색해도 켠 그대로(도서관을 찾는 사람이 매번 켜지 않게)
+// '종이책만'은 이 브라우저에 기억한다 — 상세에서 돌아오거나 다음에 검색해도 켠 그대로(도서관을 찾는 사람이 매번 켜지 않게)
 const PAPER_ONLY_KEY = 'checkbook_paper_only'
 
 function readPaperOnly(): boolean {
@@ -455,30 +456,28 @@ export function BookSearchStep({ onSelect }: Props) {
         {!searched && !loading && !error && <FeaturedBooksSection onSelect={onSelect} />}
 
         {compact && (
-          <div className="mb-5 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2" aria-live="polite" aria-atomic="true">
-            <div className="min-w-0 flex-1">
-              <h1 className="text-title md:text-heading font-bold text-ink-900 break-words">‘{submittedQuery}’ 검색 결과</h1>
-              <p className="mt-1 text-meta text-ink-600">표지·저자·출판연도를 확인하고 원하는 판본을 선택하세요.</p>
+          <div className="mb-5">
+            {/* 알림 영역은 제목·권수 줄만 — 토글이 안에 있으면 누를 때마다 제목부터 통째로 다시 읽힌다 */}
+            <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-2" aria-live="polite" aria-atomic="true">
+              <h1 className="min-w-0 flex-1 text-title md:text-heading font-bold text-ink-900 break-words">‘{submittedQuery}’ 검색 결과</h1>
+              <span className="text-meta text-ink-600 tabular-nums">{loading ? '찾고 있어요' : error ? '검색을 완료하지 못했어요' : totalCount != null ? `${totalCount.toLocaleString()}권` : `${results.length}권 불러옴`}</span>
             </div>
-            <span className="text-meta text-ink-600 tabular-nums">{loading ? '찾고 있어요' : error ? '검색을 완료하지 못했어요' : totalCount != null ? `${totalCount.toLocaleString()}권` : `${results.length}권 불러옴`}</span>
-          </div>
-        )}
-
-        {/* 위 알림 영역(aria-live) 밖에 둔다 — 안에 있으면 쪽을 받을 때마다 제목부터 통째로 다시 읽힌다 */}
-        {compact && showPaperToggle && (
-          <div className="-mt-3 mb-4 flex flex-wrap items-center gap-x-3">
-            <label className="inline-flex min-h-10 items-center gap-2 text-meta text-ink-700 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={paperOnly}
-                onChange={e => togglePaperOnly(e.target.checked)}
-                className="h-4 w-4 accent-primary cursor-pointer"
-              />
-              종이책만 보기
-            </label>
-            <span role="status" className="text-label text-ink-600">
-              {view.hiddenEbooks > 0 ? `불러온 것 중 전자책 ${view.hiddenEbooks}권 숨김` : ''}
-            </span>
+            <div className="mt-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+              <p className="min-w-0 flex-1 text-meta text-ink-600">표지·저자·출판연도를 확인하고 원하는 판본을 선택하세요.</p>
+              {showPaperToggle && (
+                <button
+                  type="button"
+                  aria-pressed={paperOnly}
+                  onClick={() => togglePaperOnly(!paperOnly)}
+                  className={`inline-flex min-h-10 shrink-0 items-center gap-1.5 rounded-full border px-4 text-meta font-semibold transition cursor-pointer ${
+                    paperOnly ? 'border-primary bg-primary text-white hover:bg-primary-dark' : 'border-ink-200 bg-white text-ink-700 hover:border-ink-400 hover:text-ink-900'
+                  }`}
+                >
+                  {paperOnly && <CheckIcon size={14} strokeWidth={2.4} />}
+                  종이책만
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -538,7 +537,7 @@ export function BookSearchStep({ onSelect }: Props) {
 
             {isEnd && view.visible.length === 0 && (
               <p className="col-span-full text-center text-meta text-ink-600 py-6">
-                종이책 결과가 없어요. ‘종이책만 보기’를 끄면 전자책 {view.hiddenEbooks}권이 보여요
+                종이책 결과가 없어요. ‘종이책만’을 끄면 전자책 {view.hiddenEbooks}권이 보여요
               </p>
             )}
 
