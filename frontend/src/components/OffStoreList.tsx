@@ -92,6 +92,7 @@ export function OffStoreList({ isbn13, lat, lon }: Props) {
                   href={store.link}
                   target="_blank"
                   rel="noopener noreferrer"
+                  data-out="offstore"
                   aria-label={`${store.storeName} 재고 확인 (알라딘 매장 페이지, 새 창)`}
                   className="shrink-0 inline-flex items-center min-h-10 px-3 rounded-lg border border-ink-200 text-label font-semibold text-ink-900 hover:border-ink-400 transition"
                 >

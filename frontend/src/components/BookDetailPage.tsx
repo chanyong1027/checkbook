@@ -418,11 +418,11 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
     { href: '#subscription', label: '밀리의서재', ...subscriptionSummary(),
       action: millieUrl ? '밀리에서 읽기' : '구독 정보 보기',
       note: '밀리의서재 구독 회원 이용',
-      externalUrl: millieUrl },
+      externalUrl: millieUrl, out: 'millie' },
     { href: '#buy', label: '새 책 · 중고', ...newBookSummary(),
       action: yes24Url ? 'YES24에서 보기' : '구매 정보 보기',
       note: '새 책 가격 · 중고는 별도 확인',
-      externalUrl: yes24Url },
+      externalUrl: yes24Url, out: 'yes24' },
   ]
   const summary = allSummary.filter(item => showsSection(isbn13, item.href.slice(1)))
 
@@ -549,6 +549,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
                               href={b.detailUrl}
                               target="_blank"
                               rel="noopener noreferrer"
+                              data-out="elib"
                               className="text-meta font-semibold text-ink-900 hover:underline underline-offset-2 line-clamp-2"
                             >
                               {b.title}
@@ -606,7 +607,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
         <span className="text-body font-semibold text-ink-900">밀리의서재</span>
         <StatusChip tone="ok">{formatLabel(millie.format)} 있음</StatusChip>
         {isSafeUrl(millie.detailUrl) && (
-          <ExternalButton href={millie.detailUrl} label="밀리에서 보기 (새 창)" className="sm:ml-auto">
+          <ExternalButton href={millie.detailUrl} label="밀리에서 보기 (새 창)" out="millie" className="sm:ml-auto">
             밀리에서 보기
           </ExternalButton>
         )}
@@ -631,6 +632,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
                   href={link.url}
                   target="_blank"
                   rel="noopener noreferrer"
+                  data-out="sub"
                   aria-label={`${link.name}에서 찾아보기 (새 탭)`}
                   className="inline-flex items-center gap-0.5 min-h-9 text-label font-semibold text-primary hover:text-primary-dark hover:underline underline-offset-2"
                 >
@@ -668,7 +670,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
           ) : newBook ? (
             <>
               {isSafeUrl(newBook.productUrl) && (
-                <ExternalButton primary href={newBook.productUrl} label="YES24에서 보기 (새 창)">
+                <ExternalButton primary href={newBook.productUrl} label="YES24에서 보기 (새 창)" out="yes24">
                   YES24에서 보기
                 </ExternalButton>
               )}
@@ -685,7 +687,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
               <span className="text-meta font-semibold text-ink-700">중고 · 알라딘</span>
               <span className="text-label text-ink-600">가격은 알라딘에서 확인</span>
             </div>
-            <ExternalButton href={usedUrl} label="알라딘에서 보기 (새 창, 중고 목록)">
+            <ExternalButton href={usedUrl} label="알라딘에서 보기 (새 창, 중고 목록)" out="aladin">
               알라딘에서 보기
             </ExternalButton>
           </div>

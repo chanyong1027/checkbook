@@ -49,17 +49,19 @@ function LibraryLinks({ item }: { item: PublicLibraryBatchItem }) {
   // 사이트 링크는 행에서 누를 이유가 가장 큰 곳이라(대출 정보가 어제 기준) 주황으로 앞에 둔다
   const siteLinkClass = 'inline-flex items-center gap-0.5 min-h-9 text-label font-semibold text-primary hover:text-primary-dark hover:underline underline-offset-2'
   const site = siteLinkOf(item)
+  // 사용 신호의 링크 종류: 홈페이지만 있는 곳과 검색·대출 상태로 바로 가는 곳을 나눠 센다
+  const siteOut = site?.label === '홈페이지' ? 'lib_home' : 'lib_site'
   return (
     <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
       {site?.kind === 'get' && (
-        <a href={site.href} target="_blank" rel="noopener noreferrer" aria-label={`${item.name} ${site.label} (새 탭)`} className={siteLinkClass}>
+        <a href={site.href} target="_blank" rel="noopener noreferrer" aria-label={`${item.name} ${site.label} (새 탭)`} data-out={siteOut} className={siteLinkClass}>
           {site.label}
           <ExternalIcon size={14} />
         </a>
       )}
       {site?.kind === 'post' && (
         // 주소에 검색어가 안 남는 사이트: 누르면 새 탭에서 그 사이트 검색을 제출한다(결정 POST 자동 제출 카드 A안)
-        <form method="post" action={site.action} target="_blank" rel="noopener noreferrer" className="inline-flex">
+        <form method="post" action={site.action} target="_blank" rel="noopener noreferrer" data-out={siteOut} className="inline-flex">
           {site.fields.map(([name, value]) => <input key={name} type="hidden" name={name} value={value} />)}
           <button type="submit" aria-label={`${item.name} ${site.label} (새 탭)`} className={`${siteLinkClass} cursor-pointer`}>
             {site.label}
@@ -71,6 +73,7 @@ function LibraryLinks({ item }: { item: PublicLibraryBatchItem }) {
         href={`https://map.kakao.com/link/search/${encodeURIComponent(item.name)}`}
         target="_blank"
         rel="noopener noreferrer"
+        data-out="map"
         aria-label={`${item.name} 카카오맵에서 보기`}
         className={link}
       >
@@ -81,6 +84,7 @@ function LibraryLinks({ item }: { item: PublicLibraryBatchItem }) {
         href={`https://map.kakao.com/link/to/${encodeURIComponent(item.name)},${item.latitude},${item.longitude}`}
         target="_blank"
         rel="noopener noreferrer"
+        data-out="route"
         aria-label={`${item.name} 길찾기`}
         className={link}
       >
