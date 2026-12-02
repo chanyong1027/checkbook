@@ -1,4 +1,5 @@
 // 책 정보 아래에서 읽는 방법과 다음 행동을 함께 비교한다.
+import type { OutKind } from '../../utils/beacon.ts'
 import type { BookCandidate } from '../../types'
 import { BookIcon, ChevronRightIcon, ExternalIcon, MapPinIcon, SpinnerIcon } from '../shared/icons'
 
@@ -12,6 +13,8 @@ export interface SummaryItem {
   action: string
   note: string
   externalUrl?: string
+  /** 사용 신호의 링크 종류(utils/beacon.ts). 요약 칸이라 from=sum이 함께 간다 */
+  out?: OutKind
 }
 
 const TILE: Record<SummaryTone, string> = {
@@ -130,7 +133,7 @@ export function BookPanel({ isbn13, book, bookNotice, summary, notice = null, lo
                 </span>
                 <p className="mt-1 mb-2 text-label text-ink-600">{item.note}</p>
                 {item.externalUrl ? (
-                  <a href={item.externalUrl} target="_blank" rel="noopener noreferrer" aria-label={`${item.action} (새 창)`} className={actionClass}>
+                  <a href={item.externalUrl} target="_blank" rel="noopener noreferrer" aria-label={`${item.action} (새 창)`} data-out={item.out} data-out-from="sum" className={actionClass}>
                     {item.action}<ExternalIcon size={14} className="shrink-0" />
                   </a>
                 ) : (

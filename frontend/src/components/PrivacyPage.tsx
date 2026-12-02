@@ -4,7 +4,7 @@ import { useEffect, type MouseEvent, type ReactNode } from 'react'
 export const CONTACT_EMAIL = 'chanyong0257@gmail.com'
 
 /** 시행일. 내용을 바꾸면 이 날짜와 10항을 함께 고친다 */
-const EFFECTIVE_DATE = '2026년 12월 2일'
+const EFFECTIVE_DATE = '2026년 12월 3일'
 
 const SECTIONS = [
   { id: 'items', title: '처리하는 정보와 목적' },
@@ -25,7 +25,7 @@ const ITEMS: { kind: string; when?: string; items: string; purpose: string }[] =
   {
     kind: '접속 기록',
     when: '서비스 이용 시 자동 생성',
-    items: 'IP 주소, 접속 시각, 검색어와 본 책, 조회한 도서관, 브라우저·기기 종류, 들어온 경로',
+    items: 'IP 주소, 접속 시각, 검색어와 본 책, 조회한 도서관, 누른 바깥 링크의 종류, 처음 방문 뒤 지난 기간, 내 도서관 설정이 있는지 여부, 화면 오류 내용, 브라우저·기기 종류, 들어온 경로',
     purpose: '서비스 제공, 과도한 이용 차단, 오류 해결, 이용 통계',
   },
   {
@@ -177,6 +177,10 @@ export function PrivacyPage() {
           <p className={p}>
             CheckBook은 이용자를 식별하는 쿠키를 쓰지 않습니다. 최근 검색어와 내 도서관 설정은 이 기기의 브라우저에 저장되며, 저장한 도서관은
             소장 여부를 조회할 때만 서버로 전송됩니다. 브라우저의 사이트 데이터 삭제로 지울 수 있습니다.
+          </p>
+          <p className={`mt-2 ${p}`}>
+            서비스 개선을 위해 누른 바깥 링크의 종류(도서관 사이트, 서점 등), 처음 방문 뒤 지난 기간(오늘·1일·1주·1달 등 구간), 내 도서관
+            설정이 있는지 여부, 화면 오류 내용을 접속 기록으로 남깁니다. 이를 위해 처음 방문한 날짜를 이 기기의 브라우저에 저장합니다.
           </p>
           <p className={`mt-2 ${note}`}>
             지도는 카카오 지도를 사용합니다. 지도를 볼 때 브라우저가 카카오에 직접 접속하며, 이 정보는 카카오의 개인정보 처리방침을 따릅니다.

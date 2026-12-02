@@ -1,5 +1,6 @@
 // 상세 화면 조각: 섹션 틀, 묶음 제목, 상태 칩, 바깥 링크 버튼(재디자인 결정 카드 2026-10-26).
 // 모든 화면에서 같은 섹션 틀을 쓰고, 작은 화면에서는 내부 여백을 줄인다.
+import type { OutKind } from '../../utils/beacon.ts'
 import type { ReactNode } from 'react'
 import { AlertIcon, CheckIcon, CloseIcon, ExternalIcon, MinusIcon } from '../shared/icons'
 
@@ -77,12 +78,15 @@ export function StatusChip({ tone, children }: { tone: Tone; children: ReactNode
 export function ExternalButton({
   href,
   label,
+  out,
   children,
   primary = false,
   className = '',
 }: {
   href: string
   label?: string
+  /** 사용 신호에 실을 링크 종류(utils/beacon.ts) */
+  out?: OutKind
   children: ReactNode
   primary?: boolean
   className?: string
@@ -93,6 +97,7 @@ export function ExternalButton({
       target="_blank"
       rel="noopener noreferrer"
       aria-label={label}
+      data-out={out}
       className={
         'inline-flex items-center justify-center gap-1.5 min-h-11 px-4 rounded-xl text-meta font-semibold transition ' +
         (primary
