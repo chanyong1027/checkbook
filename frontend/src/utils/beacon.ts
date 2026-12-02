@@ -106,13 +106,24 @@ function safeStore(get: () => Storage): KeyValueStore | null {
   }
 }
 
-/** 내 도서관 설정이 있는지. 설정 코드(loadPreferences)는 옛 값 옮기기로 저장소를 고치므로 읽기만 한다 */
-function hasSavedLibraries(local: KeyValueStore): boolean {
-  if (local.getItem(LEGACY_ELIB_KEY)) return true
+/**
+ * 내 도서관 설정이 있는지. 설정 코드(loadPreferences)와 같은 순서로 판단하되(새 키가 있으면 새 키만, 없을 때만 옛 키),
+ * 그 코드는 옛 값 옮기기로 저장소를 고치므로 읽기만 한다. 옛 전자도서관이 5곳을 넘어 아직 고르는 중인 사람도 설정이 있는
+ * 사람으로 본다(lib은 "설정해 둔 기존 사용자" 표시라서)
+ */
+export function hasSavedLibraries(local: KeyValueStore): boolean {
   const raw = local.getItem(PREFERENCES_KEY)
-  if (!raw) return false
-  const p = normalizePreferences(JSON.parse(raw))
-  return !!p && (p.publicLibraries.length > 0 || p.eLibraryIds.length > 0 || p.referenceLibrary !== null)
+  if (raw != null) {
+    let parsed: unknown
+    try { parsed = JSON.parse(raw) } catch { return false }
+    const p = normalizePreferences(parsed)
+    return !!p && (p.publicLibraries.length > 0 || p.eLibraryIds.length > 0 || p.referenceLibrary !== null)
+  }
+  const legacyRaw = local.getItem(LEGACY_ELIB_KEY)
+  if (legacyRaw == null) return false
+  let legacy: unknown
+  try { legacy = JSON.parse(legacyRaw) } catch { return false }
+  return Array.isArray(legacy) && legacy.some(id => Number.isInteger(id) && id > 0)
 }
 
 /**

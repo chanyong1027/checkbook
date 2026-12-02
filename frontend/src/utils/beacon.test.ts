@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ErrorFilter, beaconUrl, isOutKind, localDay, outParamsOf, rejectionMessage, visitBucket, visitParams } from './beacon.ts'
+import { ErrorFilter, beaconUrl, hasSavedLibraries, isOutKind, localDay, outParamsOf, rejectionMessage, visitBucket, visitParams } from './beacon.ts'
 
 test('재방문 구간: 처음이면 new, 그 뒤는 며칠 만인지', () => {
   const today = '2026-12-10'
@@ -130,4 +130,16 @@ test('방문: 저장소가 막히거나 던져도 신호는 만든다', () => {
 test('오류: 우리 도메인을 앞에 붙인 다른 도메인 파일은 보내지 않는다', () => {
   const f = new ErrorFilter(ORIGIN)
   assert.equal(f.params('TypeError: x', 'https://checkbook.site.evil.example/a.js', 1, 1), null)
+})
+
+test('내 도서관 설정 판단은 설정 코드와 같은 순서: 새 키가 있으면 옛 키는 보지 않는다', () => {
+  const emptyNew = JSON.stringify({ version: 1, publicLibraries: [], eLibraryIds: [], referenceLibrary: null })
+  assert.equal(hasSavedLibraries(memoryStore({ checkbook_preferences_v1: emptyNew, checkbook_elib_ids: '[1,2]' })), false)
+  assert.equal(hasSavedLibraries(memoryStore({ checkbook_preferences_v1: '{broken', checkbook_elib_ids: '[1,2]' })), false)
+  // 새 키가 없을 때만 옛 키 — 유효한 ID가 있어야 설정 있음
+  assert.equal(hasSavedLibraries(memoryStore({ checkbook_elib_ids: '[]' })), false)
+  assert.equal(hasSavedLibraries(memoryStore({ checkbook_elib_ids: 'not json' })), false)
+  assert.equal(hasSavedLibraries(memoryStore({ checkbook_elib_ids: '[0,-1,"x"]' })), false)
+  assert.equal(hasSavedLibraries(memoryStore({ checkbook_elib_ids: '[1,2,3,4,5,6]' })), true) // 5곳 넘어 고르는 중
+  assert.equal(hasSavedLibraries(memoryStore()), false)
 })
