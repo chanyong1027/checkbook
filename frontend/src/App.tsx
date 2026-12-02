@@ -1,16 +1,14 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, type MouseEvent } from 'react'
 import type { BookCandidate } from './types'
 import { BookSearchStep } from './components/BookSearchStep'
 import { BookDetailPage } from './components/BookDetailPage'
 import { ChevronLeftIcon, SettingsIcon } from './components/shared/icons'
 import { PreferencesProvider, usePreferences } from './preferences/PreferencesContext'
+import { CONTACT_EMAIL, PrivacyPage } from './components/PrivacyPage'
+import { PRIVACY_PATH, isPlainLeftClick, parseRoute, type Route } from './route.ts'
 
 const SEARCH_CACHE_KEY = 'cb_search_cache'
 const BOOK_FALLBACK_KEY = 'cb_book'
-
-type Route =
-  | { step: 'search'; isbn: null }
-  | { step: 'detail'; isbn: string }
 
 function isBookCandidate(value: unknown): value is BookCandidate {
   if (!value || typeof value !== 'object') return false
@@ -23,12 +21,6 @@ function isBookCandidate(value: unknown): value is BookCandidate {
     typeof v.coverUrl === 'string' &&
     typeof v.publishedAt === 'string'
   )
-}
-
-function parseRoute(pathname: string): Route {
-  const m = pathname.match(/^\/book\/(\d{13})$/)
-  if (m) return { step: 'detail', isbn: m[1] }
-  return { step: 'search', isbn: null }
 }
 
 function loadBookFromState(isbn: string): BookCandidate | null {
@@ -81,12 +73,14 @@ function AppShell() {
   const pathRef = useRef(window.location.pathname)
 
   // Seed back stack on cold detail entry so the browser back button returns to search
+  // (처리방침도 같다 — 주소로 바로 열어도 헤더의 뒤로가 사이트 밖으로 나가지 않게)
   useEffect(() => {
-    if (initialRoute.step !== 'detail') return
+    if (initialRoute.step === 'search') return
     const seeded = (window.history.state as { seeded?: boolean } | null)?.seeded === true
     if (seeded) return
 
-    const currentUrl = window.location.pathname + window.location.search
+    // 해시도 지킨다 — 공유된 /privacy#officer, 상세의 #library로 들어와도 그 자리가 남게
+    const currentUrl = window.location.pathname + window.location.search + window.location.hash
     window.history.replaceState({ seeded: true }, '', '/')
     window.history.pushState({ seeded: true, book: selectedBook }, '', currentUrl)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -138,6 +132,21 @@ function AppShell() {
     setRoute({ step: 'detail', isbn: book.isbn13 })
   }
 
+  function goToPrivacy(e: MouseEvent<HTMLAnchorElement>) {
+    // 상세에서는 새 탭으로 연다(target). 같은 탭으로 다녀오면 상세가 처음부터 다시 조회한다(도서관·전자도서관 조회가 다시 나감)
+    if (route.step === 'detail' || !isPlainLeftClick(e)) return
+    e.preventDefault()
+    if (window.location.pathname === PRIVACY_PATH) {
+      window.scrollTo(0, 0)
+      return
+    }
+    window.history.pushState({ seeded: true }, '', PRIVACY_PATH)
+    pathRef.current = PRIVACY_PATH
+    setDirection('forward')
+    setSelectedBook(null)
+    setRoute({ step: 'privacy', isbn: null })
+  }
+
   function handleReset() {
     try {
       sessionStorage.removeItem(SEARCH_CACHE_KEY)
@@ -159,7 +168,7 @@ function AppShell() {
         style={{ paddingTop: 'env(safe-area-inset-top)' }}
       >
         <div className="mx-auto max-w-content px-4 md:px-6 h-14 md:h-16 flex items-center gap-2">
-          {route.step === 'detail' && (
+          {route.step !== 'search' && (
             <button
               onClick={() => window.history.back()}
               className="w-11 h-11 -ml-3 rounded-xl flex items-center justify-center text-ink-700 hover:bg-ink-50 transition cursor-pointer"
@@ -206,12 +215,25 @@ function AppShell() {
               onReset={handleReset}
             />
           )}
+
+          {route.step === 'privacy' && <PrivacyPage />}
         </div>
       </main>
 
       <footer className="border-t border-ink-100" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
         <p className="mx-auto max-w-content px-4 md:px-6 py-5 text-caption text-ink-500">
-          © 2026 CheckBook · <a href="mailto:chanyong0257@gmail.com" className="hover:text-ink-700 hover:underline underline-offset-2">chanyong0257@gmail.com</a>
+          © 2026 CheckBook
+          {' · '}
+          {/* 처리방침 링크는 다른 링크와 구분되게 굵게 둔다(업계 관행) */}
+          <a
+            href={PRIVACY_PATH}
+            onClick={goToPrivacy}
+            {...(route.step === 'detail' ? { target: '_blank', rel: 'noopener noreferrer' } : {})}
+            className="font-bold text-ink-700 hover:underline underline-offset-2">
+            개인정보 처리방침
+          </a>
+          {' · '}
+          <a href={`mailto:${CONTACT_EMAIL}`} className="hover:text-ink-700 hover:underline underline-offset-2">{CONTACT_EMAIL}</a>
         </p>
       </footer>
     </div>
