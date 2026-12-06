@@ -29,6 +29,7 @@ import { elibSiteStatus, summarizeELibraries } from './detail/summary'
 import { isSafeUrl } from '../utils/url'
 import { isValidIsbn13 } from '../utils/isbn'
 import { isEbookCode, showsSection, type DetailSectionId } from '../utils/ebook.ts'
+import { FeedbackButton } from './feedback/FeedbackButton'
 
 interface Props {
   isbn13: string
@@ -822,6 +823,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
           {/* 전자책 화면엔 정보나루(도서관)·YES24(새 책) 칸이 없다 */}
           정보 제공: {ebookOnly ? '밀리의서재 · 각 전자도서관' : '도서관 정보나루 · YES24 · 밀리의서재 · 각 전자도서관'}
         </p>
+        <FeedbackButton source="DETAIL" />
       </div>
 
     </div>

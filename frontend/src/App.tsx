@@ -5,6 +5,7 @@ import { BookDetailPage } from './components/BookDetailPage'
 import { ChevronLeftIcon, SettingsIcon } from './components/shared/icons'
 import { PreferencesProvider, usePreferences } from './preferences/PreferencesContext'
 import { CONTACT_EMAIL, PrivacyPage } from './components/PrivacyPage'
+import { FeedbackButton, FeedbackProvider } from './components/feedback/FeedbackButton'
 import { PRIVACY_PATH, isPlainLeftClick, parseRoute, type Route } from './route.ts'
 
 const SEARCH_CACHE_KEY = 'cb_search_cache'
@@ -45,7 +46,7 @@ function MyLibraryButton() {
     <button
       type="button"
       onClick={() => openSettings()}
-      className="ml-auto inline-flex items-center gap-1.5 min-h-11 px-3 -mr-3 rounded-xl text-meta font-semibold text-ink-700 hover:bg-ink-50 hover:text-ink-900 transition cursor-pointer"
+      className="inline-flex items-center gap-1.5 min-h-11 px-3 -mr-3 rounded-xl text-meta font-semibold text-ink-700 hover:bg-ink-50 hover:text-ink-900 transition cursor-pointer"
     >
       <SettingsIcon size={18} />
       내 도서관
@@ -56,7 +57,9 @@ function MyLibraryButton() {
 export default function App() {
   return (
     <PreferencesProvider>
-      <AppShell />
+      <FeedbackProvider>
+        <AppShell />
+      </FeedbackProvider>
     </PreferencesProvider>
   )
 }
@@ -185,9 +188,12 @@ function AppShell() {
           >
             {/* 파비콘과 같은 파일(public/favicon.svg) — 로고 모양을 한 곳에서만 고친다 */}
             <img src="/favicon.svg" alt="" aria-hidden="true" width={32} height={32} className="w-8 h-8" />
-            <span className="font-bold text-ink-900 text-body-lg tracking-tight">CheckBook</span>
+            {/* 좁은 폭에서는 글자를 숨기고 로고만 둔다 — 뒤로·의견·내 도서관이 한 줄에 들어가게(320px 기준, 설계 2026-12-04 정할 것 4).
+                뒤로 버튼이 있는 화면이 더 좁다. 버튼 접근 이름은 aria-label('홈으로')이라 그대로다 */}
+            <span className={`font-bold text-ink-900 text-body-lg tracking-tight ${route.step === 'search' ? 'max-[359px]:hidden' : 'max-[399px]:hidden'}`}>CheckBook</span>
           </button>
 
+          <FeedbackButton source="HEADER" />
           <MyLibraryButton />
         </div>
       </header>

@@ -34,6 +34,30 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   return res.json() as Promise<T>
 }
 
+/**
+ * 본문 없는 성공(201·204)만 받는 JSON POST. 이 서비스의 첫 POST(의견 보내기)다.
+ * referrerPolicy를 'no-referrer'로 두지 않는다 — 그러면 같은 출처라도 Origin: null로 가 서버 CORS가 403을 준다
+ */
+async function postJson(path: string, body: unknown): Promise<void> {
+  const res = await fetch(apiUrl(path), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  // 201·204만 성공이다. 공용 와이파이 인증 페이지처럼 가로챈 200 HTML을 '보냈어요'로 보이면 안 된다
+  if (res.status !== 201 && res.status !== 204) {
+    throw await toApiError(res)
+  }
+}
+
+/** 의견을 누른 버튼. 서버는 이것만 저장한다(어느 책을 보던 중인지는 저장하지 않음) */
+export type FeedbackSource = 'HEADER' | 'DETAIL'
+
+/** 의견 보내기. 성공은 201 본문 없음, 실패는 서버 code를 가진 ApiError(FEEDBACK_REJECTED·FEEDBACK_DAILY_LIMIT_EXCEEDED·FEEDBACK_CLOSED_TODAY) */
+export function sendFeedback(content: string, source: FeedbackSource): Promise<void> {
+  return postJson('/api/feedback', { content, source })
+}
+
 export function searchBooks(
   q: string,
   page = 1,
