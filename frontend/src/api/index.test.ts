@@ -106,3 +106,18 @@ test('의견 보내기는 201·204만 성공이다 — 공용 와이파이 인�
     },
   )
 })
+
+test('의견 보내기는 응답이 오지 않으면 제한 시간 뒤 실패로 끝난다(보내는 중에서 멈추지 않게)', async () => {
+  let aborted = false
+  globalThis.fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      // 응답하지 않는 네트워크: 중단 신호가 올 때만 끝난다
+      init?.signal?.addEventListener('abort', () => {
+        aborted = true
+        reject(init.signal?.reason)
+      })
+    })) as typeof fetch
+
+  await assert.rejects(() => sendFeedback('합성 의견', 'HEADER', 20))
+  assert.equal(aborted, true)
+})

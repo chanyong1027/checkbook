@@ -46,7 +46,7 @@ const ITEMS: { kind: string; when?: string; items: string; purpose: string }[] =
 // 국외 이전 받는 곳(법 제28조의8 제2항: 법인명·국가·항목·목적·기간·연락처)
 const TRANSFERS = [
   { name: 'Oracle Corporation', country: '일본', role: '서비스 서버 운영', items: '1항의 정보', period: '2항의 기간 동안', contact: 'https://www.oracle.com/legal/privacy/' },
-  { name: 'Cloudflare, Inc.', country: '미국', role: '접속 전달과 보안', items: '접속 기록, 의견 내용', period: '전달하는 동안만', contact: 'https://www.cloudflare.com/privacypolicy/' },
+  { name: 'Cloudflare, Inc.', country: '미국', role: '접속 전달과 보안', items: '접속 기록, 의견 내용과 누른 버튼', period: '전달하는 동안만', contact: 'https://www.cloudflare.com/privacypolicy/' },
 ]
 
 const REMEDIES = [
@@ -156,7 +156,7 @@ export function PrivacyPage() {
             <li><strong className="font-semibold text-ink-900">위치</strong>: 저장하지 않습니다.</li>
             <li>
               <strong className="font-semibold text-ink-900">의견 보내기</strong>: 받은 뒤 1년이 지나면 자동으로 삭제합니다. 백업 사본에서는 그 뒤
-              7일 안에 지워집니다.
+              보통 7일 안에 지워집니다(백업이 실패하는 동안에는 늦어질 수 있습니다).
             </li>
             <li><strong className="font-semibold text-ink-900">문의 메일</strong>: 답변을 마친 뒤 6개월 안에 삭제합니다.</li>
           </ul>

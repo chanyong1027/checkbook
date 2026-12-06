@@ -38,24 +38,36 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
  * 본문 없는 성공(201·204)만 받는 JSON POST. 이 서비스의 첫 POST(의견 보내기)다.
  * referrerPolicy를 'no-referrer'로 두지 않는다 — 그러면 같은 출처라도 Origin: null로 가 서버 CORS가 403을 준다
  */
-async function postJson(path: string, body: unknown): Promise<void> {
-  const res = await fetch(apiUrl(path), {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  })
-  // 201·204만 성공이다. 공용 와이파이 인증 페이지처럼 가로챈 200 HTML을 '보냈어요'로 보이면 안 된다
-  if (res.status !== 201 && res.status !== 204) {
-    throw await toApiError(res)
+async function postJson(path: string, body: unknown, timeoutMs: number): Promise<void> {
+  // 응답도 거절도 없는 네트워크(휴대폰 연결 끊김 등)에서 '보내는 중'에 멈추지 않게 제한 시간을 둔다.
+  // 오류 본문을 읽는 동안도 같은 신호로 끊긴다. 끊기면 실패로 보고 글을 남긴다(이미 저장됐을 수는 있다)
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new DOMException('의견 보내기 제한 시간 초과', 'TimeoutError')), timeoutMs)
+  try {
+    const res = await fetch(apiUrl(path), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    })
+    // 201·204만 성공이다. 공용 와이파이 인증 페이지처럼 가로챈 200 HTML을 '보냈어요'로 보이면 안 된다
+    if (res.status !== 201 && res.status !== 204) {
+      throw await toApiError(res)
+    }
+  } finally {
+    clearTimeout(timer)
   }
 }
+
+/** 의견 보내기 제한 시간. 서버는 보통 수십 ms, Nginx는 60초에 504를 준다 — 사람이 기다릴 만한 길이로 */
+const FEEDBACK_TIMEOUT_MS = 20_000
 
 /** 의견을 누른 버튼. 서버는 이것만 저장한다(어느 책을 보던 중인지는 저장하지 않음) */
 export type FeedbackSource = 'HEADER' | 'DETAIL'
 
 /** 의견 보내기. 성공은 201 본문 없음, 실패는 서버 code를 가진 ApiError(FEEDBACK_REJECTED·FEEDBACK_DAILY_LIMIT_EXCEEDED·FEEDBACK_CLOSED_TODAY) */
-export function sendFeedback(content: string, source: FeedbackSource): Promise<void> {
-  return postJson('/api/feedback', { content, source })
+export function sendFeedback(content: string, source: FeedbackSource, timeoutMs = FEEDBACK_TIMEOUT_MS): Promise<void> {
+  return postJson('/api/feedback', { content, source }, timeoutMs)
 }
 
 export function searchBooks(
