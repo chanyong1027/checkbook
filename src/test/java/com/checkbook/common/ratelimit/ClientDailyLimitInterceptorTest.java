@@ -151,6 +151,12 @@ class ClientDailyLimitInterceptorTest {
                 .isEqualTo(ClientDailyLimitInterceptor.clientKey("2001:0db8:0001:0002:ffff:0:0:9"));
         // IPv4-mapped IPv6는 IPv4로 본다
         assertThat(ClientDailyLimitInterceptor.clientKey("::ffff:203.0.113.7")).isEqualTo("203.0.113.7");
+        // 운영 앱은 ForwardedHeaderFilter가 대괄호로 감싼 IPv6를 받는다(spring-framework#34253)
+        assertThat(ClientDailyLimitInterceptor.clientKey("[2001:db8:1:2::1]")).isEqualTo("2001:db8:1:2::/64");
+        assertThat(ClientDailyLimitInterceptor.clientKey("[::ffff:203.0.113.7]")).isEqualTo("203.0.113.7");
+        // 대괄호가 한쪽만 있거나 안이 IP가 아니면 그대로 키로 쓴다
+        assertThat(ClientDailyLimitInterceptor.clientKey("[2001:db8::1")).isEqualTo("[2001:db8::1");
+        assertThat(ClientDailyLimitInterceptor.clientKey("[unknown-host]")).isEqualTo("[unknown-host]");
         // IP가 아닌 값(이론상 없음)은 그대로 키로 쓴다 — DNS 조회를 하지 않는다
         assertThat(ClientDailyLimitInterceptor.clientKey("unknown-host")).isEqualTo("unknown-host");
         // 16진 글자만으로 된 호스트 이름도 IP로 넘기지 않는다(리뷰 F10)

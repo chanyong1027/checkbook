@@ -80,6 +80,23 @@ class FeedbackControllerIT {
     }
 
     @Test
+    void 운영처럼_X_Forwarded_For로_온_IPv6는_같은_64비트_접두를_한_사용자로_센다() throws Exception {
+        // 운영 앱이 보는 IP는 Nginx가 넣은 X-Forwarded-For다. Spring 7의 ForwardedHeaderFilter는 IPv6를 [..]로 감싸
+        // getRemoteAddr()로 돌려준다(spring-framework#34253) — 대괄호를 못 알아보면 주소마다 따로 몫을 받는다(외부 검증 1번)
+        for (int i = 1; i <= 5; i++) {
+            mockMvc.perform(request(VALID).header("X-Forwarded-For", "2001:db8:1:2::" + i))
+                    .andExpect(status().isCreated());
+        }
+
+        mockMvc.perform(request(VALID).header("X-Forwarded-For", "2001:db8:1:2:ffff::9"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().exists("Retry-After"))
+                .andExpect(jsonPath("$.code").value("FEEDBACK_DAILY_LIMIT_EXCEEDED"));
+        mockMvc.perform(request(VALID).header("X-Forwarded-For", "2001:db8:1:3::1"))
+                .andExpect(status().isCreated());
+    }
+
+    @Test
     void 정상이면_201이고_본문이_없고_저장된다() throws Exception {
         double before = meterRegistry.counter("feedback.received").count();
 

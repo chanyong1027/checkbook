@@ -98,6 +98,13 @@ public class ClientDailyLimitInterceptor implements HandlerInterceptor {
 
     /** IPv4는 주소 그대로, IPv6는 앞 64비트(한 가입자가 보통 /64를 받는다 — 주소를 바꿔 가며 피하는 것 차단). */
     static String clientKey(String remoteAddr) {
+        // 운영 앱이 보는 IP는 ForwardedHeaderFilter가 X-Forwarded-For에서 만든 값이고, Spring 7은 IPv6를 [..]로 감싼다
+        // (spring-framework#34253). 벗기지 않으면 아래 IPv6 판정에 안 걸려 주소마다 따로 센다 — 10-18(#39)부터 운영에서
+        // /64 묶기와 IPv4-mapped 변환이 동작하지 않았다(의견 보내기 외부 검증 1번)
+        if (remoteAddr != null && remoteAddr.length() > 2 && remoteAddr.startsWith("[") && remoteAddr.endsWith("]")
+                && IPV6_LITERAL.matcher(remoteAddr.substring(1, remoteAddr.length() - 1)).matches()) {
+            remoteAddr = remoteAddr.substring(1, remoteAddr.length() - 1);
+        }
         if (remoteAddr == null
                 || !(IPV4_LITERAL.matcher(remoteAddr).matches() || IPV6_LITERAL.matcher(remoteAddr).matches())) {
             return String.valueOf(remoteAddr);
