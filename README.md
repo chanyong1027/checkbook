@@ -39,9 +39,9 @@
 |:---:|:---:|
 | <img src="assets/screenshot-home.png" alt="메인 화면"> | <img src="assets/screenshot-search.png" alt="검색 결과 화면"> |
 
-| 3. 상세 화면에서 한 번에 확인 | 상세 화면 전체 |
+| 3. 상세 화면에서 한 번에 확인 | 휴대폰 화면 |
 |:---:|:---:|
-| <img src="assets/screenshot-detail-top.png" alt="상세 화면 위쪽"> | <img src="assets/screenshot-detail.png" alt="상세 화면 전체"> |
+| <img src="assets/screenshot-detail.png" alt="상세 화면 전체"> | <img src="assets/screenshot-mobile.png" alt="휴대폰 상세 화면" width="300"> |
 
 
 ## 기능
