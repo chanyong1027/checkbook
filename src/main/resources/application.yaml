@@ -15,6 +15,11 @@ spring:
   flyway:
     baseline-on-migrate: true
     baseline-version: 1
+  # 파일 업로드가 없어 multipart 처리를 끈다. 켜져 있으면 깨진 multipart POST를 처리기를 찾기 전에 나누다 실패해
+  # 500 + ERROR 로그(Slack 알림)가 되고 IP 몫도 세지 않는다(의견 보내기 외부 검증 2번). 업로드를 넣을 때 다시 켠다
+  servlet:
+    multipart:
+      enabled: false
 
 server:
   port: 8080
@@ -175,6 +180,14 @@ rate-limit:
   # 사이트 하나에 동시에 보내는 요청 수. 자리가 없으면 elibrary.slot-wait-timeout(1초)까지 기다리고,
   # 못 얻으면 시간 초과. 브라우저는 호스트당 6연결이라 그보다 가볍다. enabled: false면 하루 상한과 함께 꺼진다
   elibrary-per-library-concurrency: 2
+
+# 의견 보내기(결정 2026-12-02 카드 2 — 사용자가 정한 값). IP 상한은 위 rate-limit와 따로 세고, enabled 스위치를 따르지 않는다.
+# IP 카운터는 메모리라 배포한 날 최대 2배(블루·그린), 전체 상한은 DB 건수라 정확하다
+feedback:
+  client-daily-limit: 5        # IP(IPv6는 /64) 하나의 하루 요청 수. 형식 오류로 거절된 요청도 센다
+  max-tracked-clients: 100000  # 하루 추적 IP 수 상한(메모리 보호). 넘으면 새 IP는 전체 상한만 막는다
+  global-daily-limit: 20       # 하루(KST)에 저장하는 의견 수. 닿으면 그날은 503 + Slack 낮 채널 알림
+  retention-cron: "0 15 3 * * *"   # 1년 지난 의견 삭제, 매일 03:15 KST(03:00 스냅샷 정리 뒤, 03:30 백업 앞)
 
 cors:
   allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:3000}

@@ -95,6 +95,21 @@ tests:
         alertname: cb-server-5xx-burn
         exp_alerts: []
 
+  - name: 의견 하루 상한 503이 몰려도 서버 5xx 규칙은 울리지 않는다(예상된 상태, 의견 상한 알림이 맡음)
+    interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{job="checkbook-app", slot="blue", uri="/api/search", status="200"}'
+        values: '0+1x70'
+      - series: 'http_server_requests_seconds_count{job="checkbook-app", slot="blue", uri="/api/feedback", status="503"}'
+        values: '0x40 1+1x30'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: cb-server-5xx-burn
+        exp_alerts: []
+      - eval_time: 45m
+        alertname: cb-server-5xx
+        exp_alerts: []
+
   # ---------- 검색 섹션 실패 소진율 ----------
   - name: 섹션마다 최소 건수가 다르다(도서관 14, 새 책 28)
     interval: 1m
@@ -405,6 +420,58 @@ tests:
         alertname: cb-circuit-open
         exp_alerts: []
 
+  # ---------- 의견 보내기 ----------
+  - name: 의견이 저장되면 울리고(칸끼리 더함) 마지막 의견 1시간 뒤 풀린다
+    interval: 1m
+    input_series:
+      - series: 'feedback_received_total{job="checkbook-app", slot="blue"}'
+        values: '0x10 1x80'
+      - series: 'feedback_received_total{job="checkbook-app", slot="green"}'
+        values: '0x20 1x70'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: cb-feedback-received
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: cb-feedback-received
+        exp_alerts:
+          - exp_labels: {tier: info}
+      - eval_time: 75m
+        alertname: cb-feedback-received
+        exp_alerts:
+          - exp_labels: {tier: info}
+      - eval_time: 85m
+        alertname: cb-feedback-received
+        exp_alerts: []
+
+  - name: 의견이 없으면 울리지 않는다(거절만 있어도)
+    interval: 1m
+    input_series:
+      - series: 'feedback_received_total{job="checkbook-app", slot="blue"}'
+        values: '0x30'
+      - series: 'feedback_rejected_total{job="checkbook-app", slot="blue", reason="invalid"}'
+        values: '0x10 1+1x20'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: cb-feedback-received
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: cb-feedback-global-limit
+        exp_alerts: []
+
+  - name: 전체 하루 상한으로 거절하면 울린다
+    interval: 1m
+    input_series:
+      - series: 'feedback_rejected_total{job="checkbook-app", slot="blue", reason="global_limit"}'
+        values: '0x10 1x20'
+      - series: 'feedback_rejected_total{job="checkbook-app", slot="blue", reason="client_limit"}'
+        values: '0x10 3x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: cb-feedback-global-limit
+        exp_alerts:
+          - exp_labels: {tier: info}
+
   # ---------- 지표 사라짐 ----------
   - name: 앱은 살아 있는데 규칙이 보는 지표 하나가 없으면 15분 뒤 그 이름으로 울린다
     interval: 1m
@@ -443,6 +510,10 @@ tests:
       - series: 'search_section_total{job="checkbook-app", slot="blue", section="NEW_BOOK", status="FAILED", reason="TIMEOUT"}'
         values: '0x30'
       - series: 'yes24_rate_limited_total{job="checkbook-app", slot="blue", by="remote", kind="day"}'
+        values: '0x30'
+      - series: 'feedback_received_total{job="checkbook-app", slot="blue"}'
+        values: '0x30'
+      - series: 'feedback_rejected_total{job="checkbook-app", slot="blue", reason="global_limit"}'
         values: '0x30'
     alert_rule_test:
       - eval_time: 10m
