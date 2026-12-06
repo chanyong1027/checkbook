@@ -36,6 +36,12 @@ public enum ErrorCode {
     PROVIDER_DAILY_LIMIT(HttpStatus.SERVICE_UNAVAILABLE, "오늘은 이용량이 많아 이 정보를 더 불러올 수 없어요. 내일 다시 시도해 주세요."),
     BOOK_SEARCH_UNAVAILABLE(HttpStatus.SERVICE_UNAVAILABLE, "지금은 책을 찾을 수 없어요. 잠시 후 다시 시도해 주세요."),
 
+    // 의견 보내기(결정 2026-12-02). 빈 글·길이 초과·형식 오류는 원인을 가르지 않는 같은 400이다.
+    // 화면은 이 code로 문구를 고르고, 메시지는 화면 문구와 같게 둔다
+    FEEDBACK_REJECTED(HttpStatus.BAD_REQUEST, "보내지 못했어요. 다시 시도해 주세요."),
+    FEEDBACK_DAILY_LIMIT_EXCEEDED(HttpStatus.TOO_MANY_REQUESTS, "오늘은 더 보낼 수 없어요. 내일 다시 보내 주세요."),
+    FEEDBACK_CLOSED_TODAY(HttpStatus.SERVICE_UNAVAILABLE, "지금은 의견을 받을 수 없어요. 내일 다시 보내 주세요."),
+
     INTERNAL_SERVER_ERROR(HttpStatus.INTERNAL_SERVER_ERROR, "일시적인 오류가 발생했습니다.");
 
     private final HttpStatus httpStatus;

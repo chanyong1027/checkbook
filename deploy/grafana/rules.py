@@ -36,6 +36,9 @@ NODE = 'job="integrations/node_exporter"'
 # 사용자 요청만 센다. /actuator는 Alloy가 칸마다 1분에 한 번, /api/health는 UptimeRobot이 5분에 한 번 부른다 —
 # 분모에 넣으면 실제 사용자의 오류가 묽어진다(SRE Workbook: 합성 요청의 성공이 사용자 실패를 가릴 수 있다)
 USER_API = 'uri=~"/api/.+", uri!="/api/health"'
+# 서버 5xx 규칙은 의견 보내기를 보지 않는다. 그 경로의 503은 전체 하루 상한이 찬 '예상된 상태'라(결정 2026-12-02)
+# 도배 날 즉시 등급 소진율이 울린다. 그 경로의 다른 5xx는 예상 못 한 500뿐이고 'ERROR 로그' 규칙이 첫 건부터 잡는다
+SERVER_API = USER_API + ', uri!="/api/feedback"'
 PROVIDER_HOSTS = {
     "datanaru": "data4library.kr",
     "millie": "live-api.millie.co.kr",
@@ -113,7 +116,7 @@ def _client_counts(kind):
 
 def _server_counts(status_selector):
     def counts(window, sel):
-        selector = ", ".join(s for s in (APP, USER_API, status_selector, sel) if s)
+        selector = ", ".join(s for s in (APP, SERVER_API, status_selector, sel) if s)
         return increase("http_server_requests_seconds_count", selector, window)
     return counts
 
@@ -155,7 +158,7 @@ def build_rules():
                  for fast_or_slow in ("client_slow_fast", "client_slow_slow")}
     server_bad = _server_counts('status=~"5.."')
     server_total = _server_counts("")
-    five_xx = f'{APP}, {USER_API}, status=~"5.."'
+    five_xx = f'{APP}, {SERVER_API}, status=~"5.."'
 
     rules = [
         # ---------- 즉시 ----------
@@ -496,6 +499,31 @@ def build_rules():
             runbook=[
                 "로그: " + APP_LOGS.replace("-1 hour", "-8 day") + " | grep '공공도서관 목록 동기화'",
                 "public-library.list-sync.enabled가 켜져 있는지, 월 04:40에 앱이 떠 있었는지",
+            ]),
+        # 의견 보내기(결정 2026-12-02): 앱은 지표만 올리고 본문은 Slack으로 내보내지 않는다. 1시간 창이라 조용하던 중 첫 의견에
+        # 한 번 울리고 몰려 온 의견은 그 알림 하나로 묶인다(재알림 24시간). 해제는 마지막 의견 1시간 뒤(사용자 결정 2026-12-04).
+        # 기동·칸 전환 직후 첫 수집(60초) 전에 온 의견은 increase()가 0을 먼저 못 봐 놓칠 수 있다(드물어 감수)
+        Rule(
+            uid="cb-feedback-received", tier=INFO, title="새 의견",
+            expr=f"sum (increase(feedback_received_total{{{APP}}}[1h])) > 0",
+            summary="새 의견이 들어왔습니다(1시간 " + COUNT + "건) — 서버 psql로 읽습니다",
+            runbook=[
+                "서버에서 psql 열기: `sudo docker compose --project-directory /opt/checkbook/current/deploy "
+                "--env-file /opt/checkbook/.env exec postgres sh -c 'psql -U \"$POSTGRES_USER\" -d checkbook'`",
+                "psql 안에서: `SELECT id, source, received_at AT TIME ZONE 'Asia/Seoul' AS kst, content FROM feedback "
+                "WHERE received_at > now() - interval '1 day' ORDER BY id;`",
+                "알림이 왔는데 행이 없으면 시험으로 보낸 행을 이미 지운 것인지 확인",
+            ]),
+        Rule(
+            uid="cb-feedback-global-limit", tier=INFO, title="의견 하루 상한 도달",
+            expr=increase("feedback_rejected_total", f'{APP}, reason="global_limit"', "1h") + " > 0",
+            summary="오늘 의견이 하루 상한에 닿아 자정(KST)까지 누구의 의견도 받지 않습니다(1시간 " + COUNT + "건 거절)",
+            runbook=[
+                "오늘 받은 행을 psql로 본다('새 의견' 알림의 명령, interval '1 day'): 같은 글 반복·광고면 도배, "
+                "서로 다른 진짜 의견이면 상한(application.yaml feedback.global-daily-limit)을 올릴지 판단",
+                "IP 상한·형식 오류 거절도 같이 늘었는지: Explore `sum by (reason) (increase(feedback_rejected_total[1d]))`",
+                "한 달에 두 번 넘게 닿으면 Turnstile 같은 봇 거르기를 다시 검토(결정 2026-12-02 재검토 조건)",
+                "이 알림이 오는 동안 서버 5xx 규칙은 의견 경로를 보지 않아 함께 울리지 않는다",
             ]),
         Rule(
             uid="cb-disk-filling", tier=INFO, title="디스크가 하루 안에 찰 것으로 보임",

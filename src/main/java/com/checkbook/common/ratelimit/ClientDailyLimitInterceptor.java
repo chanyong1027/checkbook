@@ -1,10 +1,12 @@
 package com.checkbook.common.ratelimit;
 
+import com.checkbook.common.exception.ErrorCode;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.cors.CorsUtils;
 import org.springframework.web.servlet.HandlerInterceptor;
 
 import java.net.Inet4Address;
@@ -30,6 +32,8 @@ public class ClientDailyLimitInterceptor implements HandlerInterceptor {
     private static final Pattern IPV4_LITERAL = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}");
     private static final Pattern IPV6_LITERAL = Pattern.compile("[0-9a-fA-F:.]*:[0-9a-fA-F:.]*");
 
+    // 로그 문구 앞말. 검색은 "사용자"라 거절 줄이 예전과 같다(deploy/report/first_week_report.py가 이 줄을 센다). 넘침 줄에는 앞말이 붙는다
+    private final String name;
     private final boolean enabled;
     private final int dailyLimit;
     private final DailyCounter counter;
@@ -37,40 +41,59 @@ public class ClientDailyLimitInterceptor implements HandlerInterceptor {
     private final DailyCounter firstRejects;
     private final Counter rejectedCounter;
     private final Counter overflowCounter;
+    private final ErrorCode errorCode;
 
+    /** 검색 계열 경로(외부 호출을 부르는 곳)의 한도. 설정은 rate-limit.client */
     public ClientDailyLimitInterceptor(RateLimitProperties properties, MeterRegistry meterRegistry, Clock clock) {
-        this.enabled = properties.enabled();
-        this.dailyLimit = properties.client().dailyLimit();
-        this.counter = new DailyCounter(clock, properties.client().maxTrackedClients());
-        this.firstRejects = new DailyCounter(clock, properties.client().maxTrackedClients());
-        this.rejectedCounter = Counter.builder("ratelimit.client.rejected")
-                .description("사용자(IP) 하루 요청 한도 초과로 거절한 요청 수")
-                .register(meterRegistry);
-        this.overflowCounter = Counter.builder("ratelimit.client.overflow")
-                .description("하루 추적 IP 수 상한에 닿은 날의 수(닿으면 새 IP는 세지 않음)")
-                .register(meterRegistry);
+        this("사용자", properties.enabled(), properties.client().dailyLimit(), properties.client().maxTrackedClients(),
+                Counter.builder("ratelimit.client.rejected")
+                        .description("사용자(IP) 하루 요청 한도 초과로 거절한 요청 수")
+                        .register(meterRegistry),
+                Counter.builder("ratelimit.client.overflow")
+                        .description("하루 추적 IP 수 상한에 닿은 날의 수(닿으면 새 IP는 세지 않음)")
+                        .register(meterRegistry),
+                ErrorCode.DAILY_REQUEST_LIMIT_EXCEEDED, clock);
+    }
+
+    /**
+     * 다른 경로에 따로 세는 한도를 붙일 때(의견 보내기). 객체마다 카운터가 따로라 같은 IP라도 서로의 몫을 쓰지 않는다.
+     * 지표도 객체마다 따로 받는다 — 같은 이름을 쓰면 거절·넘침 수가 섞인다
+     */
+    public ClientDailyLimitInterceptor(String name, boolean enabled, int dailyLimit, int maxTrackedClients,
+                                       Counter rejectedCounter, Counter overflowCounter, ErrorCode errorCode, Clock clock) {
+        this.name = name;
+        this.enabled = enabled;
+        this.dailyLimit = dailyLimit;
+        this.counter = new DailyCounter(clock, maxTrackedClients);
+        this.firstRejects = new DailyCounter(clock, maxTrackedClients);
+        this.rejectedCounter = rejectedCounter;
+        this.overflowCounter = overflowCounter;
+        this.errorCode = errorCode;
     }
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
-        if (!enabled) {
+        // CORS 사전 요청(OPTIONS)은 세지 않는다 — 실제 요청 하나에 붙어 오는 것이라 세면 몫이 반으로 준다. 이 요청의 처리기는
+        // 컨트롤러가 아니어서 여기서 던진 429가 공통 처리기를 거치지 않고 처리되지 않은 예외가 된다(PR ① 리뷰 2회차)
+        if (!enabled || CorsUtils.isPreFlightRequest(request)) {
             return true;
         }
         String key = clientKey(request.getRemoteAddr());
         boolean allowed = counter.tryAcquire(key, dailyLimit);
         if (counter.takeOverflowNotice()) {
-            // 이때부터 오늘 새 IP는 세지 않는다(fail-open). 공급자 예산이 2차로 막는다
+            // 이때부터 오늘 새 IP는 세지 않는다(fail-open). 검색은 공급자 예산이, 의견은 전체 하루 상한이 2차로 막는다
             overflowCounter.increment();
-            log.warn("오늘 추적 IP 수 상한에 닿음 — 새 IP는 자정까지 하루 한도를 세지 않음");
+            log.warn("{} 한도: 오늘 추적 IP 수 상한에 닿음 — 새 IP는 자정까지 하루 한도를 세지 않음", name);
         }
         if (allowed) {
             return true;
         }
         rejectedCounter.increment();
         if (firstRejects.markOnce(key)) {
-            log.warn("사용자 하루 요청 한도({}) 초과: client={}, path={}", dailyLimit, masked(key), request.getRequestURI());
+            log.warn("{} 하루 요청 한도({}) 초과: client={}, path={}",
+                    name, dailyLimit, masked(key), request.getRequestURI());
         }
-        throw new ClientDailyLimitExceededException(counter.untilReset());
+        throw new ClientDailyLimitExceededException(counter.untilReset(), errorCode);
     }
 
     /** IPv4는 주소 그대로, IPv6는 앞 64비트(한 가입자가 보통 /64를 받는다 — 주소를 바꿔 가며 피하는 것 차단). */

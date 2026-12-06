@@ -31,7 +31,7 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ClientDailyLimitExceededException.class)
     public ResponseEntity<ErrorResponse> handleClientDailyLimit(ClientDailyLimitExceededException exception) {
         // 인터셉터가 IP별 첫 거절만 로그로 남긴다
-        return withRetryAfter(ErrorCode.DAILY_REQUEST_LIMIT_EXCEEDED, exception.retryAfter());
+        return withRetryAfter(exception.errorCode(), exception.retryAfter());
     }
 
     // 섹션이 없는 엔드포인트(후보 검색·도서관 더보기)에서 공급자 예산이 다 찼을 때

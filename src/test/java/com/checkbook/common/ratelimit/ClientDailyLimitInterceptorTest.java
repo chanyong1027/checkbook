@@ -1,5 +1,6 @@
 package com.checkbook.common.ratelimit;
 
+import com.checkbook.common.exception.ErrorCode;
 import com.checkbook.common.exception.GlobalExceptionHandler;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -116,6 +117,31 @@ class ClientDailyLimitInterceptorTest {
         small.perform(from("203.0.113.3")).andExpect(status().isOk());
 
         assertThat(meterRegistry.counter("ratelimit.client.overflow").count()).isEqualTo(1);
+    }
+
+    @Test
+    void 다른_설정으로_만든_객체는_자기_한도_응답_코드_지표를_쓰고_카운터를_나눠_쓰지_않는다() throws Exception {
+        // 의견 보내기(설계 2026-12-04): 같은 클래스의 두 번째 객체. 검색 객체와 같은 IP라도 따로 센다
+        ClientDailyLimitInterceptor feedback = new ClientDailyLimitInterceptor(
+                "의견 보내기", true, 1, 1000,
+                meterRegistry.counter("feedback.rejected", "reason", "client_limit"),
+                meterRegistry.counter("feedback.client.overflow"),
+                ErrorCode.FEEDBACK_DAILY_LIMIT_EXCEEDED, clock);
+        MockMvc feedbackMvc = MockMvcBuilders.standaloneSetup(new TestController())
+                .addInterceptors(feedback)
+                .setControllerAdvice(new GlobalExceptionHandler())
+                .build();
+
+        feedbackMvc.perform(from("203.0.113.7")).andExpect(status().isOk());
+        feedbackMvc.perform(from("203.0.113.7"))
+                .andExpect(status().isTooManyRequests())
+                .andExpect(header().string("Retry-After", "3600"))
+                .andExpect(jsonPath("$.code").value("FEEDBACK_DAILY_LIMIT_EXCEEDED"));
+        // 검색 객체(한도 2)는 이 IP를 아직 0으로 본다
+        mockMvc.perform(from("203.0.113.7")).andExpect(status().isOk());
+
+        assertThat(meterRegistry.counter("feedback.rejected", "reason", "client_limit").count()).isEqualTo(1);
+        assertThat(meterRegistry.counter("ratelimit.client.rejected").count()).isZero();
     }
 
     @Test
