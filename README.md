@@ -35,13 +35,24 @@
 
 ## 쓰는 법
 
-| 1. 메인에서 책 검색 | 2. 검색 결과에서 책 고르기 |
-|:---:|:---:|
-| <img src="assets/screenshot-home.png" alt="메인 화면"> | <img src="assets/screenshot-search.png" alt="검색 결과 화면"> |
-
-| 3. 상세 화면에서 한 번에 확인 | 휴대폰 화면 |
-|:---:|:---:|
-| <img src="assets/screenshot-detail.png" alt="상세 화면 전체"> | <img src="assets/screenshot-mobile.png" alt="휴대폰 상세 화면" width="300"> |
+<table>
+  <tr>
+    <th width="50%">1. 메인에서 책 검색</th>
+    <th width="50%">2. 검색 결과에서 책 고르기</th>
+  </tr>
+  <tr>
+    <td><img src="assets/screenshot-home.png" alt="메인 화면"></td>
+    <td><img src="assets/screenshot-search.png" alt="검색 결과 화면"></td>
+  </tr>
+  <tr>
+    <th width="50%">3. 상세 화면에서 한 번에 확인</th>
+    <th width="50%">휴대폰 화면</th>
+  </tr>
+  <tr>
+    <td valign="top"><img src="assets/screenshot-detail.png" alt="상세 화면 전체"></td>
+    <td align="center" valign="top"><img src="assets/screenshot-mobile.png" alt="휴대폰 상세 화면" width="300"></td>
+  </tr>
+</table>
 
 
 ## 기능
