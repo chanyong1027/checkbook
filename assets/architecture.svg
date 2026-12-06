@@ -40,7 +40,7 @@
 <text x="817" y="219.5" font-size="13" fill="#1f2937">밀리의 서재</text>
 <rect x="803" y="268" width="165" height="48" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
 <text x="817" y="288" font-size="13" fill="#1f2937">전자도서관 사이트</text>
-<text x="817" y="305" font-size="11" fill="#6b7280">교보 · 북큐브 플랫폼</text>
+<text x="817" y="305" font-size="11" fill="#6b7280">교보 플랫폼</text>
 <text x="322" y="106" font-size="12" fill="#6b7280" text-anchor="start">/</text>
 <text x="366" y="179" font-size="12" fill="#2563eb" text-anchor="start">/api</text>
 <text x="628" y="166" font-size="11.5" fill="#6b7280" text-anchor="start">2.8초 안에 동시 조회</text>
