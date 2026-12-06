@@ -164,6 +164,13 @@ export const AlertIcon = (p: IconProps) => (
   </Svg>
 )
 
+// 말풍선(의견 보내기)
+export const MessageIcon = (p: IconProps) => (
+  <Svg {...p}>
+    <path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-4 3.5V16H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z" />
+  </Svg>
+)
+
 export const SettingsIcon = (p: IconProps) => (
   <Svg {...p}>
     <path d="M4 7h10M18 7h2M4 17h4M12 17h8" />

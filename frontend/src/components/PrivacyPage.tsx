@@ -4,7 +4,7 @@ import { useEffect, type MouseEvent, type ReactNode } from 'react'
 export const CONTACT_EMAIL = 'chanyong0257@gmail.com'
 
 /** 시행일. 내용을 바꾸면 이 날짜와 10항을 함께 고친다 */
-const EFFECTIVE_DATE = '2026년 12월 3일'
+const EFFECTIVE_DATE = '2026년 12월 7일'
 
 const SECTIONS = [
   { id: 'items', title: '처리하는 정보와 목적' },
@@ -34,13 +34,19 @@ const ITEMS: { kind: string; when?: string; items: string; purpose: string }[] =
     items: '현재 위치(위도·경도)',
     purpose: '근처 도서관·서점 찾기. 찾는 데만 쓰고 저장하지 않습니다',
   },
+  {
+    kind: '의견 보내기',
+    when: '보낸 경우만',
+    items: '의견 내용, 누른 버튼(위쪽 메뉴 또는 책 상세 아래)',
+    purpose: '서비스 개선',
+  },
   { kind: '문의 메일', items: '메일 주소, 문의 내용', purpose: '문의 답변' },
 ]
 
 // 국외 이전 받는 곳(법 제28조의8 제2항: 법인명·국가·항목·목적·기간·연락처)
 const TRANSFERS = [
   { name: 'Oracle Corporation', country: '일본', role: '서비스 서버 운영', items: '1항의 정보', period: '2항의 기간 동안', contact: 'https://www.oracle.com/legal/privacy/' },
-  { name: 'Cloudflare, Inc.', country: '미국', role: '접속 전달과 보안', items: '접속 기록', period: '전달하는 동안만', contact: 'https://www.cloudflare.com/privacypolicy/' },
+  { name: 'Cloudflare, Inc.', country: '미국', role: '접속 전달과 보안', items: '접속 기록, 의견 내용과 누른 버튼', period: '전달하는 동안만', contact: 'https://www.cloudflare.com/privacypolicy/' },
 ]
 
 const REMEDIES = [
@@ -148,6 +154,10 @@ export function PrivacyPage() {
               일정 양을 넘으면 오래된 것부터 삭제합니다.
             </li>
             <li><strong className="font-semibold text-ink-900">위치</strong>: 저장하지 않습니다.</li>
+            <li>
+              <strong className="font-semibold text-ink-900">의견 보내기</strong>: 받은 뒤 1년이 지나면 자동으로 삭제합니다. 백업 사본에서는 그 뒤
+              보통 7일 안에 지워집니다(백업이 실패하는 동안에는 늦어질 수 있습니다).
+            </li>
             <li><strong className="font-semibold text-ink-900">문의 메일</strong>: 답변을 마친 뒤 6개월 안에 삭제합니다.</li>
           </ul>
           <p className={`mt-2 ${p}`}>보관 기간이 지난 정보는 복구할 수 없게 지체 없이 삭제합니다.</p>
