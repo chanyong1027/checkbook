@@ -17,6 +17,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 
+import java.time.LocalDate;
 import java.util.List;
 import java.util.Objects;
 
@@ -160,12 +161,14 @@ public class DatanaruClient {
         return new DatanaruLibSrchPage(response.response().numFound(), entries.size(), libraries);
     }
 
-    public List<DatanaruLoanBookResult> loanItemSrch(int pageSize) {
+    // 기간은 꼭 준다. 비우면 정보나루가 2016-01-01부터 누적해 50초 가까이 걸리고 정보나루 앞단 60초 마감(504)에 걸린다
+    // (2026-12-07 갱신 실패). 7일·30일은 약 9초(같은 날 실호출)
+    public List<DatanaruLoanBookResult> loanItemSrch(LocalDate startDt, LocalDate endDt, int pageSize) {
         budget.record(ExternalProvider.DATANARU);
         try {
             DatanaruLoanItemResponse response = listClient.get()
-                    .uri("/loanItemSrch?authKey={key}&pageNo=1&pageSize={size}&format=json",
-                            authKey, pageSize)
+                    .uri("/loanItemSrch?authKey={key}&startDt={start}&endDt={end}&pageNo=1&pageSize={size}&format=json",
+                            authKey, startDt.toString(), endDt.toString(), pageSize)
                     .retrieve()
                     .body(DatanaruLoanItemResponse.class);
 
@@ -180,7 +183,8 @@ public class DatanaruClient {
                     .filter(r -> r.isbn13() != null && !r.isbn13().isBlank())
                     .toList();
         } catch (Exception e) {
-            throw new DatanaruResponseException("정보나루 loanItemSrch 실패: pageSize=" + pageSize, e);
+            throw new DatanaruResponseException(
+                    "정보나루 loanItemSrch 실패: " + startDt + "~" + endDt + ", pageSize=" + pageSize, e);
         }
     }
 

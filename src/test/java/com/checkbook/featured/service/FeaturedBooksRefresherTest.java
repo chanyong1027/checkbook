@@ -18,11 +18,16 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
+import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.stream.IntStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
@@ -42,9 +47,18 @@ class FeaturedBooksRefresherTest {
     @Mock DatanaruClient datanaruClient;
     @Mock FeaturedBooksWriter writer;
 
+    // 2026-12-07(월) 04:00 KST — 정기 갱신 시각. 7일이면 지난 월~일
+    private static final Clock MONDAY_0400_KST = Clock.fixed(Instant.parse("2026-12-06T19:00:00Z"), ZoneOffset.UTC);
+    private static final LocalDate WEEK_START = LocalDate.of(2026, 11, 30);
+    private static final LocalDate WEEK_END = LocalDate.of(2026, 12, 6);
+
     private FeaturedBooksRefresher refresher() {
+        return refresher(7, MONDAY_0400_KST);
+    }
+
+    private FeaturedBooksRefresher refresher(int loanWindowDays, Clock clock) {
         return new FeaturedBooksRefresher(yes24Client, datanaruClient, writer, new SimpleMeterRegistry(),
-                15, 30, 168, 84, 168);
+                15, 30, 168, 84, 168, loanWindowDays, clock);
     }
 
     private static Item item(String isbn13, String title, String adultYn, String publishDate) {
@@ -62,7 +76,7 @@ class FeaturedBooksRefresherTest {
     void 섹션별_성공_실패_카운터가_기동_때_0으로_있다() {
         // 실패 순간에 처음 생기면 첫 값이 1이라 increase()가 못 센다 — 주간 배치는 다음 실패까지 일주일을 기다린다
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
-        new FeaturedBooksRefresher(yes24Client, datanaruClient, writer, registry, 15, 30, 168, 84, 168);
+        new FeaturedBooksRefresher(yes24Client, datanaruClient, writer, registry, 15, 30, 168, 84, 168, 7, MONDAY_0400_KST);
 
         for (FeaturedSectionType type : FeaturedSectionType.values()) {
             assertThat(registry.get("featured.refresh").tags("type", type.name(), "result", "failure").counter().count())
@@ -236,7 +250,7 @@ class FeaturedBooksRefresherTest {
 
     @Test
     void refreshSection_datanaruEmptyResponse_callsMarkFailed() {
-        when(datanaruClient.loanItemSrch(15)).thenReturn(List.of());
+        when(datanaruClient.loanItemSrch(WEEK_START, WEEK_END, 15)).thenReturn(List.of());
 
         refresher().refreshSection(FeaturedSectionType.LOAN);
 
@@ -247,7 +261,7 @@ class FeaturedBooksRefresherTest {
 
     @Test
     void refreshSection_loan_callsDatanaru() {
-        when(datanaruClient.loanItemSrch(15)).thenReturn(List.of(
+        when(datanaruClient.loanItemSrch(WEEK_START, WEEK_END, 15)).thenReturn(List.of(
                 new DatanaruLoanBookResult(1, "9791161571188", "불편한 편의점",
                         "김호연", "나무옆의자", "https://cover/x.jpg", "2021")
         ));
@@ -264,7 +278,7 @@ class FeaturedBooksRefresherTest {
 
     @Test
     void refreshSection_externalFailure_callsMarkFailed_doesNotCallReplace() {
-        when(datanaruClient.loanItemSrch(15))
+        when(datanaruClient.loanItemSrch(WEEK_START, WEEK_END, 15))
                 .thenThrow(new RuntimeException("timeout after 2000ms"));
 
         refresher().refreshSection(FeaturedSectionType.LOAN);
@@ -276,7 +290,7 @@ class FeaturedBooksRefresherTest {
 
     @Test
     void refreshSection_loan_retriesOnceAfterFailure_andSucceeds() {
-        when(datanaruClient.loanItemSrch(15))
+        when(datanaruClient.loanItemSrch(WEEK_START, WEEK_END, 15))
                 .thenThrow(new RuntimeException("read timed out"))
                 .thenReturn(List.of(
                         new DatanaruLoanBookResult(1, "9791161571188", "불편한 편의점",
@@ -285,7 +299,7 @@ class FeaturedBooksRefresherTest {
 
         refresher().refreshSection(FeaturedSectionType.LOAN);
 
-        verify(datanaruClient, times(2)).loanItemSrch(15);
+        verify(datanaruClient, times(2)).loanItemSrch(WEEK_START, WEEK_END, 15);
         verify(writer).replaceSection(
                 eq(FeaturedSectionType.LOAN),
                 eq(FeaturedSource.DATANARU),
@@ -293,5 +307,39 @@ class FeaturedBooksRefresherTest {
                 eq(Duration.ofHours(168))
         );
         verify(writer, never()).markFailed(any(), org.mockito.ArgumentMatchers.anyString());
+    }
+
+    @Test
+    void 인기대출은_KST_어제까지_7일을_묻는다_UTC로는_아직_전날이어도() {
+        // 12-07 00:30 KST = 12-06 15:30 UTC. UTC 날짜로 세면 어제가 12-05가 되어 하루 밀린다
+        Clock justAfterKstMidnight = Clock.fixed(Instant.parse("2026-12-06T15:30:00Z"), ZoneOffset.UTC);
+        when(datanaruClient.loanItemSrch(WEEK_START, WEEK_END, 15)).thenReturn(List.of(
+                new DatanaruLoanBookResult(1, "9791161571188", "불편한 편의점",
+                        "김호연", "나무옆의자", "https://cover/x.jpg", "2021")
+        ));
+
+        refresher(7, justAfterKstMidnight).refreshSection(FeaturedSectionType.LOAN);
+
+        verify(datanaruClient).loanItemSrch(WEEK_START, WEEK_END, 15);
+        verify(writer).replaceSection(eq(FeaturedSectionType.LOAN), eq(FeaturedSource.DATANARU), anyList(), any());
+    }
+
+    @Test
+    void 인기대출_기간은_설정한_일수만큼_어제부터_거슬러_센다() {
+        when(datanaruClient.loanItemSrch(LocalDate.of(2026, 11, 7), WEEK_END, 15)).thenReturn(List.of(
+                new DatanaruLoanBookResult(1, "9791161571188", "불편한 편의점",
+                        "김호연", "나무옆의자", "https://cover/x.jpg", "2021")
+        ));
+
+        refresher(30, MONDAY_0400_KST).refreshSection(FeaturedSectionType.LOAN);
+
+        verify(datanaruClient).loanItemSrch(LocalDate.of(2026, 11, 7), WEEK_END, 15);
+    }
+
+    @Test
+    void 인기대출_기간이_1일보다_짧으면_기동이_멈춘다() {
+        assertThatThrownBy(() -> refresher(0, MONDAY_0400_KST))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("window-days");
     }
 }

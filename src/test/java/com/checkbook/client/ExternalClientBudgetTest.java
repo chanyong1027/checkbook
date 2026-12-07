@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.web.client.RestClient;
 
 import java.time.Clock;
+import java.time.LocalDate;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -70,7 +71,7 @@ class ExternalClientBudgetTest {
                 RestClient.builder(),
                 new DatanaruProperties(baseUrl(), "test-key", 1000, 1000), new SimpleMeterRegistry(), budget);
 
-        client.loanItemSrch(10);
+        client.loanItemSrch(LocalDate.of(2026, 11, 30), LocalDate.of(2026, 12, 6), 10);
 
         assertThat(server.getRequestCount()).isEqualTo(1);
         assertThat(budget.used(ExternalProvider.DATANARU)).isEqualTo(1);
