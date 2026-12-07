@@ -1,0 +1,51 @@
+{{/*
+  CheckBook Slack 알림 모양(설계 notes/plans/2026-12-07-운영알림-자동화-설계.md 4절, PagerDuty 알림 원칙).
+  apply-alerts.py가 Grafana 알림 템플릿 "checkbook"으로 올린다. 연락처 slack-urgent·slack-info의
+  Title은 {{ template "checkbook.title" . }}, Text Body는 {{ template "checkbook.text" . }}(처음 한 번 손으로).
+  규칙마다 다른 문구는 rules.py의 annotation(summary·impact·first_check·urgency)에 있다 — 여기서는 배치만.
+  질의가 깨지면 Grafana는 규칙의 라벨·annotation을 복사하고 alertname만 DatasourceError로 바꾼 알림을 보낸다
+  (데이터 없음 상태면 DatasourceNoData). 규칙 문구를 그대로 그리면 값이 빈 채 진짜 장애처럼 읽혀서 따로 그린다.
+  선택 칸은 with로 감싼다 — 칸이 없는 알림에서 '왜 문제: '만 남지 않게.
+  Slack 굵게는 *하나*, 링크는 <주소|글자>.
+*/}}
+
+{{ define "checkbook.summary" -}}
+{{ if or (eq .Labels.alertname "DatasourceError") (eq .Labels.alertname "DatasourceNoData") -}}
+알림 규칙 '{{ .Labels.rulename }}'이 데이터를 못 읽음{{ if eq .Labels.alertname "DatasourceNoData" }}(데이터 없음){{ else }}(질의 오류){{ end }}
+{{- else if .Annotations.summary }}{{ .Annotations.summary }}{{ else }}{{ .Labels.alertname }}{{ end }}
+{{- end }}
+
+{{ define "checkbook.title" -}}
+{{ if .Alerts.Firing -}}
+{{ with index .Alerts.Firing 0 }}{{ if or (eq .Labels.alertname "DatasourceError") (eq .Labels.alertname "DatasourceNoData") }}⚠️{{ else if eq .Labels.tier "urgent" }}🔴{{ else }}🟡{{ end }} {{ template "checkbook.summary" . }}{{ end }}{{ if gt (len .Alerts.Firing) 1 }} ({{ len .Alerts.Firing }}건){{ end }}
+{{- else -}}
+✅ {{ with index .Alerts.Resolved 0 }}{{ template "checkbook.summary" . }}{{ end }} — 풀림{{ if gt (len .Alerts.Resolved) 1 }} ({{ len .Alerts.Resolved }}건){{ end }}
+{{- end }}
+{{- end }}
+
+{{ define "checkbook.text" -}}
+{{ $many := gt (len .Alerts) 1 -}}
+{{ range .Alerts.Firing -}}
+{{ if $many }}*{{ template "checkbook.summary" . }}*
+{{ end -}}
+{{ if or (eq .Labels.alertname "DatasourceError") (eq .Labels.alertname "DatasourceNoData") -}}
+왜 문제: 이 규칙은 고칠 때까지 아무것도 감지하지 못합니다(실제 장애 알림이 아님)
+{{ with .Annotations.Error }}오류: {{ . }}
+{{ end -}}
+먼저 볼 것: 규칙의 질의(deploy/grafana/rules.py)와 데이터 소스 연결
+{{ else -}}
+{{ with .Annotations.impact }}왜 문제: {{ . }}
+{{ end -}}
+{{ with .Annotations.urgency }}언제까지: {{ . }}
+{{ end -}}
+{{ with .Annotations.first_check }}먼저 볼 것: {{ . }}
+{{ end -}}
+{{ end -}}
+<{{ .GeneratorURL }}|규칙 보기> · <{{ .SilenceURL }}|끄기>
+{{ if $many }}
+{{ end -}}
+{{ end -}}
+{{ if $many }}{{ range .Alerts.Resolved -}}
+✅ {{ template "checkbook.summary" . }} — 풀림
+{{ end }}{{ end -}}
+{{- end }}

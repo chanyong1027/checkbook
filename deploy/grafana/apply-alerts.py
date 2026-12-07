@@ -30,6 +30,9 @@ ENV_KEYS = ("GRAFANA_URL", "GRAFANA_ALERTS_TOKEN", "GRAFANA_ALERTS_FOLDER_UID", 
             "GRAFANA_LOKI_UID")
 DEFAULT_ENV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".env")
 TEST_GROUP = "checkbook-fire-test"
+# Slack 메시지 모양(Go 템플릿). 연락처가 이 이름의 정의를 부른다 — deploy/README.md '알림 규칙'
+TEMPLATE_NAME = "checkbook"
+TEMPLATE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "slack.tmpl")
 # 평가 1분 + 첫 대기 30초 + 여유. 이만큼 기다린 뒤 시험 규칙을 지운다
 FIRE_TEST_WAIT_SECONDS = 150
 
@@ -116,6 +119,15 @@ class Grafana:
     def put_group(self, folder, group, body):
         return self.request("PUT", self.group_path(folder, group), body)
 
+    def template_path(self, name):
+        return f"/api/v1/provisioning/templates/{urllib.parse.quote(name, safe='')}"
+
+    def get_template(self, name):
+        return self.request("GET", self.template_path(name), allow_404=True)
+
+    def put_template(self, name, body):
+        return self.request("PUT", self.template_path(name), body)
+
     def delete_rule(self, uid):
         return self.request("DELETE", f"/api/v1/provisioning/alert-rules/{urllib.parse.quote(uid, safe='')}",
                             allow_404=True)
@@ -191,18 +203,79 @@ def print_diff(name, diff, out):
     return True
 
 
-def apply(grafana, folder, groups, write, out):
+def read_template(path=TEMPLATE_PATH):
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
+def _same_template(current, text):
+    # Grafana가 끝 줄바꿈을 달리 돌려줘도 같은 내용으로 본다
+    return current is not None and (current.get("template") or "").strip() == text.strip()
+
+
+def diff_template(grafana, text, out):
+    """바뀌었으면 지금 Grafana의 템플릿(없으면 {})을, 같으면 None을 돌려준다"""
+    current = grafana.get_template(TEMPLATE_NAME)
+    if _same_template(current, text):
+        print(f"[템플릿 {TEMPLATE_NAME}] 변경 없음", file=out)
+        return None
+    print(f"[템플릿 {TEMPLATE_NAME}] {'새로 만듦' if current is None else '내용 다름'}", file=out)
+    return current or {}
+
+
+def apply_template(grafana, current, text):
+    body = {"template": text}
+    # 버전을 요구하는 Grafana 판에서 덮어쓰기가 충돌로 거절되지 않게 읽은 버전을 그대로 싣는다
+    if current.get("version"):
+        body["version"] = current["version"]
+    try:
+        grafana.put_template(TEMPLATE_NAME, body)
+    except ApplyError as e:
+        # 오류 응답이 '저장 안 됨'을 뜻하지는 않는다 — 앞단이 저장 뒤 504로 답하거나 응답 중에 끊길 수 있다.
+        # 다시 읽어 지금 상태로 안내를 가른다
+        try:
+            now = grafana.get_template(TEMPLATE_NAME)
+        except ApplyError:
+            raise ApplyError(f"{e}\n  저장됐는지 확인하지 못함 — 잠시 뒤 --diff로 지금 상태를 본다") from e
+        if _same_template(now, text):
+            return   # 저장은 됐고 응답만 실패했다
+        before = (current.get("template") or "").strip() if current else None
+        after = (now.get("template") or "").strip() if now else None
+        if after == before:
+            raise ApplyError(f"{e}\n  Grafana의 템플릿은 전 상태 그대로다") from e
+        raise ApplyError(f"{e}\n  Grafana의 템플릿이 전 상태와도 slack.tmpl과도 다름 — 화면에서 지금 내용을 확인") from e
+    if not _same_template(grafana.get_template(TEMPLATE_NAME), text):
+        raise ApplyError(f"반영 뒤 확인 실패 — PUT은 받아들여졌지만 다시 읽은 템플릿 {TEMPLATE_NAME}이 slack.tmpl과 "
+                         "다름. Grafana 화면(Contact points → Notification Templates)에서 지금 내용을 확인")
+
+
+def apply(grafana, folder, groups, write, out, template=None):
+    template = read_template() if template is None else template
     pending = {}
     for name, desired in groups.items():
         diff = diff_group(desired, grafana.get_group(folder, name))
         if print_diff(name, diff, out):
             pending[name] = (desired, diff)
-    if not pending:
+    template_current = diff_template(grafana, template, out)
+    if not pending and template_current is None:
         print("반영할 것 없음", file=out)
         return
     if not write:
         print("(--yes 없이 실행해 반영하지 않음)", file=out)
         return
+    if pending:
+        apply_rules(grafana, folder, groups, pending, out)
+    if template_current is not None:
+        try:
+            apply_template(grafana, template_current, template)
+        except ApplyError as e:
+            # 규칙과 템플릿은 따로 반영된다(한 번에 묶을 수 없다) — 다시 실행하면 둘 다 원본으로 맞춰진다
+            state = "반영됨" if pending else "변경 없음"
+            raise ApplyError(f"{e}\n  템플릿만 실패 — 규칙은 {state}. 원인을 고친 뒤 다시 실행하면 맞춰진다") from e
+        print(f"템플릿 {TEMPLATE_NAME} 반영 완료, 다시 읽어 slack.tmpl과 같음을 확인", file=out)
+
+
+def apply_rules(grafana, folder, groups, pending, out):
     # 원본에서 빠졌거나 다른 묶음으로 옮긴(등급을 바꾼) 규칙을 먼저 지운다. 같은 uid가 다른 묶음에 남아 있으면
     # 옮겨 갈 묶음의 PUT이 거절될 수 있다(묶음 PUT이 빠진 규칙을 지우는지도 문서에 없다)
     deleted = []
@@ -239,7 +312,8 @@ def fire_test(grafana, folder, datasource_uids, out, wait_seconds=FIRE_TEST_WAIT
     알림 경로는 끝까지 시험한다). 끝나면 지운다 — 실패해도 지우기는 한다"""
     test_rules = [
         rules.Rule(uid=f"cb-fire-test-{tier}", tier=tier, title=f"시험 알림({tier})", expr="vector(1)",
-                   summary="PR-B 반영 확인용 시험 알림입니다. 무시하세요", runbook=["몇 분 뒤 해소 알림이 옵니다"])
+                   summary="PR-B 반영 확인용 시험 알림입니다. 무시하세요", runbook=["몇 분 뒤 해소 알림이 옵니다"],
+                   impact="없음 — 알림 경로 확인용", first_check="몇 분 뒤 풀림 알림이 오는지")
         for tier in (rules.URGENT, rules.INFO)
     ]
     body = {
