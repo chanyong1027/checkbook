@@ -13,10 +13,14 @@ import com.checkbook.featured.snapshot.domain.FeaturedSource;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import java.time.Clock;
 import java.time.Duration;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.stream.IntStream;
 
@@ -26,6 +30,7 @@ public class FeaturedBooksRefresher {
 
     // YES24 추천 목록은 categoryId가 필수다. 001 = 국내도서 전체
     private static final String YES24_DOMESTIC_BOOKS = "001";
+    private static final ZoneId KST = ZoneId.of("Asia/Seoul");
 
     private final Yes24Client yes24Client;
     private final DatanaruClient datanaruClient;
@@ -36,7 +41,10 @@ public class FeaturedBooksRefresher {
     private final Duration bestsellerTtl;
     private final Duration newTtl;
     private final Duration loanTtl;
+    private final int loanWindowDays;
+    private final Clock clock;
 
+    @Autowired
     public FeaturedBooksRefresher(
             Yes24Client yes24Client,
             DatanaruClient datanaruClient,
@@ -47,8 +55,31 @@ public class FeaturedBooksRefresher {
             @Value("${featured.yes24-fetch-size:30}") int yes24FetchSize,
             @Value("${featured.bestseller.ttl-hours:168}") long bestsellerTtlHours,
             @Value("${featured.new.ttl-hours:100}") long newTtlHours,
-            @Value("${featured.loan.ttl-hours:168}") long loanTtlHours
+            @Value("${featured.loan.ttl-hours:168}") long loanTtlHours,
+            @Value("${featured.loan.window-days:7}") int loanWindowDays
     ) {
+        this(yes24Client, datanaruClient, writer, meterRegistry, pageSize, yes24FetchSize,
+                bestsellerTtlHours, newTtlHours, loanTtlHours, loanWindowDays, Clock.systemUTC());
+    }
+
+    FeaturedBooksRefresher(
+            Yes24Client yes24Client,
+            DatanaruClient datanaruClient,
+            FeaturedBooksWriter writer,
+            MeterRegistry meterRegistry,
+            int pageSize,
+            int yes24FetchSize,
+            long bestsellerTtlHours,
+            long newTtlHours,
+            long loanTtlHours,
+            int loanWindowDays,
+            Clock clock
+    ) {
+        if (loanWindowDays < 1) {
+            throw new IllegalArgumentException("featured.loan.window-days는 1 이상이어야 합니다: " + loanWindowDays);
+        }
+        this.loanWindowDays = loanWindowDays;
+        this.clock = clock;
         this.yes24Client = yes24Client;
         this.datanaruClient = datanaruClient;
         this.writer = writer;
@@ -137,14 +168,19 @@ public class FeaturedBooksRefresher {
     }
 
     private void refreshFromDatanaru(FeaturedSectionType type, Duration ttl) {
-        // 정보나루 loanItemSrch는 콜드 캐시 시 응답이 40초 이상 걸릴 수 있고,
-        // 1차 호출이 서버 캐시를 데우므로 1회 재시도만 해도 2차는 즉시 응답하는 경향.
+        // KST 어제까지 loanWindowDays일. 정기 갱신(월 04:00)이면 지난 월~일이라 갱신 주기와 창이 겹치지도 비지도 않는다.
+        // 기동 워밍업(실패·미수집 때만)은 그날 기준 7일이고 다음 월요일에 다시 맞춰진다
+        // (결정 notes/decisions/2026-12-07-인기대출-조회기간-결정카드.md). 04:00에 전날분이 다 들어와 있는지는 미확인
+        LocalDate end = LocalDate.now(clock.withZone(KST)).minusDays(1);
+        LocalDate start = end.minusDays(loanWindowDays - 1L);
+        log.info("인기대출 조회 기간: {} ~ {}", start, end);
+        // 처음 부를 때 정보나루 쪽 캐시가 비어 느릴 수 있고, 1차 호출이 캐시를 데워 2차는 빠른 경향이라 1회만 다시 부른다
         List<DatanaruLoanBookResult> rows;
         try {
-            rows = datanaruClient.loanItemSrch(pageSize);
+            rows = datanaruClient.loanItemSrch(start, end, pageSize);
         } catch (RuntimeException first) {
             log.warn("정보나루 loanItemSrch 1차 실패, 재시도: {}", first.toString());
-            rows = datanaruClient.loanItemSrch(pageSize);
+            rows = datanaruClient.loanItemSrch(start, end, pageSize);
         }
         // DatanaruClient.loanItemSrch가 이미 isbn13 blank를 걸러주지만 title 가드 추가
         List<DatanaruLoanBookResult> valid = rows.stream()
