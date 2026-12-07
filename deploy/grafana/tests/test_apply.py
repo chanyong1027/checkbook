@@ -32,6 +32,10 @@ class FakeGrafana:
         self.drop_on_put = set()   # PUT 때 조용히 빼먹을 uid(반영 뒤 확인 시험)
         self.redirect_to = None    # 설정하면 GET을 그 주소로 302
         self.seen_auth = []        # 받은 Authorization 헤더(리다이렉트로 토큰이 다른 곳에 가는지 시험)
+        self.templates = {}        # 알림 템플릿 이름 → {"name", "template", "version"}
+        self.put_template_bodies = []
+        self.template_trailing_newline = False   # GET 때 본문 끝에 줄바꿈을 붙여 돌려준다(표기 차이 시험)
+        self.drop_template_put = False           # PUT을 받고도 저장하지 않는다(반영 뒤 확인 시험)
         # 묶음 PUT이 원본에 없는 규칙을 지우는지는 문서에 없다 — 가짜는 남겨 두는 쪽(나쁜 경우)으로 둔다
 
     def start(self):
@@ -66,8 +70,22 @@ class FakeGrafana:
                 body = json.loads(self.rfile.read(length)) if length else None
                 group = re.match(r"/api/v1/provisioning/folder/([^/]+)/rule-groups/([^/]+)$", self.path)
                 rule = re.match(r"/api/v1/provisioning/alert-rules/([^/]+)$", self.path)
+                template = re.match(r"/api/v1/provisioning/templates/([^/]+)$", self.path)
                 if method != "GET":
                     fake.writes.append((method, self.path))
+                if template and method == "GET":
+                    found = fake.templates.get(template.group(1))
+                    if found is None:
+                        return self._reply(404, {"message": "template not found"})
+                    text = found["template"] + ("\n" if fake.template_trailing_newline else "")
+                    return self._reply(200, dict(found, template=text, provenance="api"))
+                if template and method == "PUT":
+                    name = template.group(1)
+                    fake.put_template_bodies.append(body)
+                    if not fake.drop_template_put:
+                        version = f"v{len(fake.put_template_bodies)}"
+                        fake.templates[name] = {"name": name, "template": body["template"], "version": version}
+                    return self._reply(202, fake.templates.get(name))
                 if group and method == "GET":
                     name = group.group(2)
                     found = [dict(r, id=1, provenance="api", updated="x") for r in fake.rules.values()
@@ -270,11 +288,92 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual([m for m, _ in self.fake.writes].count("DELETE"), 2)
 
+    def template_text(self):
+        with open(apply_alerts.TEMPLATE_PATH, encoding="utf-8") as f:
+            return f.read()
+
+    def template_writes(self):
+        return [w for w in self.fake.writes if w[1].startswith("/api/v1/provisioning/templates/")]
+
+    def test_처음_반영하면_템플릿도_올리고_다시_읽어_확인한다(self):
+        code, out, err = self.run_main("--yes")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.fake.templates["checkbook"]["template"].strip(), self.template_text().strip())
+        self.assertIn("[템플릿 checkbook] 새로 만듦", out)
+
+    def test_템플릿이_같으면_쓰지_않는다(self):
+        self.run_main("--yes")
+        # Grafana가 끝 줄바꿈을 달리 돌려줘도 같은 내용이다
+        self.fake.template_trailing_newline = True
+        self.fake.writes.clear()
+        code, out, _ = self.run_main("--yes")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.template_writes(), [])
+        self.assertIn("[템플릿 checkbook] 변경 없음", out)
+
+    def test_diff는_템플릿_차이를_보여_주고_쓰지_않는다(self):
+        self.run_main("--yes")
+        self.fake.templates["checkbook"]["template"] = "옛 모양"
+        self.fake.writes.clear()
+        code, out, _ = self.run_main("--diff")
+        self.assertEqual(code, 0)
+        self.assertIn("[템플릿 checkbook] 내용 다름", out)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_템플릿_버전이_있으면_PUT에_싣는다(self):
+        # 버전을 요구하는 Grafana 판에서 덮어쓰기가 충돌로 거절되지 않게
+        self.fake.templates["checkbook"] = {"name": "checkbook", "template": "옛 모양", "version": "v3"}
+        code, _, err = self.run_main("--yes")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.fake.put_template_bodies[-1]["version"], "v3")
+
+    def test_템플릿_반영_실패는_규칙_반영_여부와_함께_알린다(self):
+        self.fake.status_for[("PUT", "/api/v1/provisioning/templates/")] = 400
+        code, _, err = self.run_main("--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("템플릿만 실패", err)
+        self.assertIn("규칙은 반영됨", err)
+        self.assertEqual(set(self.fake.rules), self.expected_uids())
+
+    def test_템플릿_반영_뒤_다르면_실패(self):
+        self.fake.drop_template_put = True
+        code, _, err = self.run_main("--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("반영 뒤 확인 실패", err)
+        self.assertIn("템플릿", err)
+
     def fake_token_env(self, token, url=None):
         url = url or f"http://127.0.0.1:{self.fake.server.server_address[1]}"
         with open(self.env.name, "w", encoding="utf-8") as f:
             f.write(f"GRAFANA_URL={url}\nGRAFANA_ALERTS_TOKEN={token}\nGRAFANA_ALERTS_FOLDER_UID={FOLDER}\n"
                     "GRAFANA_PROM_UID=prom\nGRAFANA_LOKI_UID=loki\n")
+
+
+class SlackTemplateFileTest(unittest.TestCase):
+    """slack.tmpl은 Grafana에서만 그려진다(Go 템플릿) — 여기서는 규칙 원본과 이어지는 부분만 본다.
+    실제 모양은 --fire-test로 Slack에서 확인한다"""
+
+    def setUp(self):
+        with open(apply_alerts.TEMPLATE_PATH, encoding="utf-8") as f:
+            self.text = f.read()
+
+    def test_제목과_본문_정의가_있다(self):
+        # 연락처의 Title·Text Body가 이 두 이름을 부른다(deploy/README.md)
+        self.assertIn('define "checkbook.title"', self.text)
+        self.assertIn('define "checkbook.text"', self.text)
+
+    def test_규칙이_싣는_주석만_읽는다(self):
+        # 이름이 어긋나면 Slack에 빈 줄이 나간다
+        used = set(re.findall(r"\.Annotations\.(\w+)", self.text))
+        self.assertTrue(used)
+        self.assertLessEqual(used, set(apply_alerts.rules.ANNOTATION_KEYS))
+
+    def test_선택_칸은_비어_있으면_줄째_빠진다(self):
+        # Grafana가 만드는 DatasourceError·NoData 알림에는 이 칸이 없다 — '왜 문제: '만 덩그러니 나오면 안 된다
+        for key in ("impact", "first_check", "urgency"):
+            uses = self.text.count(f".Annotations.{key}")
+            self.assertGreater(uses, 0, key)
+            self.assertEqual(self.text.count(f"with .Annotations.{key}"), uses, key)
 
 
 class NormalizeTest(unittest.TestCase):

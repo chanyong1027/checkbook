@@ -224,7 +224,8 @@ sudo bash /opt/checkbook/app/deploy/apply-alloy.sh          # 반영
 |---|---|
 | `grafana/thresholds.py` | 비율 규칙의 최소 건수 계산(탐침 기준선 + 오탐 예산 → 이항분포). `python3 deploy/grafana/thresholds.py`로 근거 표 |
 | `grafana/rules.py` | 규칙 원본. 같은 식으로 Grafana 규칙 JSON과 promtool 규칙 파일을 만든다(`--list`로 목록) |
-| `grafana/apply-alerts.py` | 반영: 차이 보기 → 원본에서 빠졌거나 묶음을 옮긴 규칙 삭제 → 묶음 PUT → 다시 읽어 같은지 확인 |
+| `grafana/apply-alerts.py` | 반영: 차이 보기 → 원본에서 빠졌거나 묶음을 옮긴 규칙 삭제 → 묶음 PUT → 다시 읽어 같은지 확인. 이어서 Slack 템플릿도 같은 방식으로 |
+| `grafana/slack.tmpl` | Slack 메시지 모양(Grafana 알림 템플릿 `checkbook`). 규칙마다 다른 문구(요약·왜 문제·먼저 볼 것)는 `rules.py`에 있고 여기서는 배치만 |
 | `grafana/tests/` | `python3 -m unittest discover -s deploy/grafana/tests`(생성기·반영 스크립트, 가짜 Grafana), `bash deploy/grafana/tests/run-promtool.sh`(식을 합성 시리즈로, Docker). `deploy/grafana/**`를 바꾼 PR에서는 CI(`ci-alerts.yml`)가 둘 다 돌린다 |
 
 평소 반영:
@@ -236,13 +237,17 @@ python3 deploy/grafana/apply-alerts.py --yes    # 반영 + 확인. --yes가 없�
 - 질의가 깨지면(문법·데이터 소스) 규칙이 Error 상태가 되어 알림으로 온다. 앱이 기동 때 만드는 지표의 이름을 바꾸면 "알림이 보는 지표가 사라짐"이 15분 뒤 그 이름과 함께 온다. 첫 호출 때 생기는 지표(`http_client_requests_*`, `http_server_requests_*`)는 평소에도 없을 수 있어 이 감시에서 빠진다 — 이 이름을 바꿀 때는 규칙도 같이 고친다.
 - 처음 반영한 뒤 `--diff`를 한 번 더 돌려 "변경 없음"인지 본다. 비교에서 빼는 Grafana 쪽 표기 차이를 가짜 서버로만 시험해서, 실제 응답에서 늘 차이로 보이면(반영 뒤 확인 실패가 반복되면) `normalize()`를 맞춘다.
 - 앱 지표를 새로 쓰는 규칙은 앱이 그 지표를 내보내는 배포가 먼저다(안 그러면 지표 사라짐 알림).
+- 규칙을 더할 때는 `impact`(사용자·데이터에 무엇이 보이는지)와 `first_check`(먼저 할 한 줄)를 꼭 채운다. 비면 시험이 실패한다. 자세한 확인 순서(`runbook`)는 Slack에 안 싣고 알림의 '규칙 보기' 화면에 나온다.
+- 템플릿(`slack.tmpl`)을 고쳤으면 `--yes` 뒤 `--fire-test`로 두 채널의 모양을 눈으로 본다. 시험은 이름이 맞는지만 보고 그려진 모양은 못 본다(Go 템플릿은 Grafana가 그린다).
 
 처음 한 번:
 1. Grafana → Dashboards → New → New folder로 폴더 `checkbook`을 만들고 주소(`/dashboards/f/<uid>/checkbook`)의 uid를 적는다(알림 규칙도 대시보드와 같은 폴더를 쓴다). Connections → Data sources에서 Prometheus·Loki의 uid를 적는다(주소 `/connections/datasources/edit/<uid>`, Grafana Cloud 기본은 `grafanacloud-prom`·`grafanacloud-logs`).
 2. Administration → Users and access → Service accounts에서 `checkbook-alerts`를 만들고 Role은 No basic role, 고정 역할은 Alerting의 **Access to alert rules provisioning API**(`fixed:alerting.provisioning:writer`) 하나만. 같은 이름의 Provisioning(connection·jobs·repositories)은 Git Sync용이라 고르지 않는다. 토큰 만료 2027-10-20. 이 권한은 규칙뿐 아니라 연락처·알림 정책도 바꿀 수 있다(지표·로그는 못 읽는다).
 3. 저장소 `.env`(git에 안 올라감)에 `GRAFANA_URL`(브라우저로 여는 `https://<스택>.grafana.net`)·`GRAFANA_ALERTS_TOKEN`·`GRAFANA_ALERTS_FOLDER_UID`·`GRAFANA_PROM_UID`·`GRAFANA_LOKI_UID`.
-4. `--diff` → `--yes` → 다시 `--diff`로 "변경 없음" → `--fire-test`(두 채널로 시험 알림 → 시험 규칙 삭제, 몇 분 뒤 `[RESOLVED]`가 한 번 더 온다)로 Slack까지 확인.
-- 알림의 `Value: A=…, B=…`: A는 질의 값(규칙마다 비율·사용량·건수 등), B는 조건 결과(울렸으면 늘 1). 요약 첫 줄에도 A를 백분율·정수로 넣었다.
+4. `--diff` → `--yes` → 다시 `--diff`로 "변경 없음".
+5. Contact points에서 `slack-urgent`·`slack-info`를 하나씩 열어 Optional Slack settings의 Title을 `{{ template "checkbook.title" . }}`, Text Body를 `{{ template "checkbook.text" . }}`로 바꾼다. 연락처에는 Slack 웹훅 주소(비밀)가 있어 스크립트가 다루지 않는다. 4가 먼저다 — 템플릿이 없는데 연결하면 메시지가 템플릿 오류로 나간다.
+6. `--fire-test`(두 채널로 시험 알림 → 시험 규칙 삭제, 몇 분 뒤 풀림이 한 번 더 온다)로 Slack까지 확인.
+- Slack 모양: 제목은 등급 표시(🔴 즉시·🟡 낮·✅ 풀림) + 요약, 본문은 왜 문제·언제까지·먼저 볼 것과 규칙 보기·끄기 링크. 요약의 값은 백분율·정수·시간(1h 10m)으로 넣었다(질의 값 A를 사람이 읽는 모양으로).
 - Explore에서 ERROR 로그 질의가 No data면 대개 그 시간에 앱 로그가 없어서다(트래픽이 없으면 앱이 거의 찍지 않는다). `sum by (level) (count_over_time({job="checkbook/journal"}[1h]))`를 24시간 범위로 보면 라벨·전송이 살아 있는지 알 수 있다.
 
 ## 첫 주 지표 (`report/first_week_report.py`)

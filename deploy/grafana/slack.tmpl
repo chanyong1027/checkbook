@@ -1,0 +1,38 @@
+{{/*
+  CheckBook Slack 알림 모양(설계 notes/plans/2026-12-07-운영알림-자동화-설계.md 4절, PagerDuty 알림 원칙).
+  apply-alerts.py가 Grafana 알림 템플릿 "checkbook"으로 올린다. 연락처 slack-urgent·slack-info의
+  Title은 {{ template "checkbook.title" . }}, Text Body는 {{ template "checkbook.text" . }}(처음 한 번 손으로).
+  규칙마다 다른 문구는 rules.py의 annotation(summary·impact·first_check·urgency)에 있다 — 여기서는 배치만.
+  impact·first_check·urgency는 Grafana가 만드는 DatasourceError·NoData 알림에 없어서 with로 감싼다.
+  Slack 굵게는 *하나*, 링크는 <주소|글자>.
+*/}}
+
+{{ define "checkbook.summary" }}{{ if .Annotations.summary }}{{ .Annotations.summary }}{{ else }}{{ .Labels.alertname }}{{ end }}{{ end }}
+
+{{ define "checkbook.title" -}}
+{{ if .Alerts.Firing -}}
+{{ if eq .CommonLabels.tier "urgent" }}🔴{{ else }}🟡{{ end }} {{ with index .Alerts.Firing 0 }}{{ template "checkbook.summary" . }}{{ end }}{{ if gt (len .Alerts.Firing) 1 }} ({{ len .Alerts.Firing }}건){{ end }}
+{{- else -}}
+✅ {{ with index .Alerts.Resolved 0 }}{{ template "checkbook.summary" . }}{{ end }} — 풀림{{ if gt (len .Alerts.Resolved) 1 }} ({{ len .Alerts.Resolved }}건){{ end }}
+{{- end }}
+{{- end }}
+
+{{ define "checkbook.text" -}}
+{{ $many := gt (len .Alerts) 1 -}}
+{{ range .Alerts.Firing -}}
+{{ if $many }}*{{ template "checkbook.summary" . }}*
+{{ end -}}
+{{ with .Annotations.impact }}왜 문제: {{ . }}
+{{ end -}}
+{{ with .Annotations.urgency }}언제까지: {{ . }}
+{{ end -}}
+{{ with .Annotations.first_check }}먼저 볼 것: {{ . }}
+{{ end -}}
+<{{ .GeneratorURL }}|규칙 보기> · <{{ .SilenceURL }}|끄기>
+{{ if $many }}
+{{ end -}}
+{{ end -}}
+{{ if $many }}{{ range .Alerts.Resolved -}}
+✅ {{ template "checkbook.summary" . }} — 풀림
+{{ end }}{{ end -}}
+{{- end }}
