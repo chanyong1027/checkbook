@@ -231,8 +231,19 @@ def apply_template(grafana, current, text):
     try:
         grafana.put_template(TEMPLATE_NAME, body)
     except ApplyError as e:
-        # 거절된 PUT은 아무것도 바꾸지 않는다(문법 오류도 Grafana가 저장 전에 거절한다)
-        raise ApplyError(f"{e}\n  Grafana의 템플릿은 전 상태 그대로다") from e
+        # 오류 응답이 '저장 안 됨'을 뜻하지는 않는다 — 앞단이 저장 뒤 504로 답하거나 응답 중에 끊길 수 있다.
+        # 다시 읽어 지금 상태로 안내를 가른다
+        try:
+            now = grafana.get_template(TEMPLATE_NAME)
+        except ApplyError:
+            raise ApplyError(f"{e}\n  저장됐는지 확인하지 못함 — 잠시 뒤 --diff로 지금 상태를 본다") from e
+        if _same_template(now, text):
+            return   # 저장은 됐고 응답만 실패했다
+        before = (current.get("template") or "").strip() if current else None
+        after = (now.get("template") or "").strip() if now else None
+        if after == before:
+            raise ApplyError(f"{e}\n  Grafana의 템플릿은 전 상태 그대로다") from e
+        raise ApplyError(f"{e}\n  Grafana의 템플릿이 전 상태와도 slack.tmpl과도 다름 — 화면에서 지금 내용을 확인") from e
     if not _same_template(grafana.get_template(TEMPLATE_NAME), text):
         raise ApplyError(f"반영 뒤 확인 실패 — PUT은 받아들여졌지만 다시 읽은 템플릿 {TEMPLATE_NAME}이 slack.tmpl과 "
                          "다름. Grafana 화면(Contact points → Notification Templates)에서 지금 내용을 확인")

@@ -36,6 +36,8 @@ class FakeGrafana:
         self.put_template_bodies = []
         self.template_trailing_newline = False   # GET 때 본문 끝에 줄바꿈을 붙여 돌려준다(표기 차이 시험)
         self.drop_template_put = False           # PUT을 받고도 저장하지 않는다(반영 뒤 확인 시험)
+        self.template_error_after_save = None    # 저장한 뒤 이 상태 코드로 답한다(앞단 504 흉내)
+        self.fail_template_get_after_put = False  # PUT 뒤의 템플릿 GET은 500
         # 묶음 PUT이 원본에 없는 규칙을 지우는지는 문서에 없다 — 가짜는 남겨 두는 쪽(나쁜 경우)으로 둔다
 
     def start(self):
@@ -74,6 +76,8 @@ class FakeGrafana:
                 if method != "GET":
                     fake.writes.append((method, self.path))
                 if template and method == "GET":
+                    if fake.fail_template_get_after_put and fake.put_template_bodies:
+                        return self._reply(500, {"message": "internal error"})
                     found = fake.templates.get(template.group(1))
                     if found is None:
                         return self._reply(404, {"message": "template not found"})
@@ -85,6 +89,8 @@ class FakeGrafana:
                     if not fake.drop_template_put:
                         version = f"v{len(fake.put_template_bodies)}"
                         fake.templates[name] = {"name": name, "template": body["template"], "version": version}
+                    if fake.template_error_after_save:
+                        return self._reply(fake.template_error_after_save, {"message": "gateway timeout"})
                     return self._reply(202, fake.templates.get(name))
                 if group and method == "GET":
                     name = group.group(2)
@@ -335,6 +341,23 @@ class ApplyTest(unittest.TestCase):
         self.assertIn("규칙은 반영됨", err)
         self.assertIn("전 상태 그대로", err)
         self.assertEqual(set(self.fake.rules), self.expected_uids())
+
+    def test_템플릿_PUT이_실패로_끝나도_저장됐으면_성공으로_본다(self):
+        # 앞단이 저장 뒤 504로 답하는 경우 — 다시 읽어 원본과 같으면 반영된 것이다
+        self.fake.template_error_after_save = 504
+        code, out, err = self.run_main("--yes")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.fake.templates["checkbook"]["template"].strip(), self.template_text().strip())
+        self.assertIn("반영 완료", out)
+
+    def test_템플릿_PUT_실패_뒤_다시_읽지도_못하면_저장_여부를_모른다고_알린다(self):
+        self.fake.drop_template_put = True
+        self.fake.template_error_after_save = 504
+        self.fake.fail_template_get_after_put = True
+        code, _, err = self.run_main("--yes")
+        self.assertEqual(code, 1)
+        self.assertIn("저장됐는지 확인하지 못함", err)
+        self.assertNotIn("전 상태 그대로", err)
 
     def test_템플릿_반영_뒤_다르면_실패(self):
         self.fake.drop_template_put = True
