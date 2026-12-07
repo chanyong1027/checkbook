@@ -56,6 +56,14 @@ SLOW_BUCKET = "1.073741824"
 # 알림 요약에 넣는 질의 A의 값. 비율은 0.1834 대신 18.34%로, 건수는 increase()의 외삽으로 소수(2.98)가 나와 정수로
 PCT = "{{ humanizePercentage $values.A.Value }}"
 COUNT = '{{ printf "%.0f" $values.A.Value }}'
+# 공급자 하루 예산이 차단선에 닿으면 사용자에게 무엇이 막히는지(공급자마다 다르다 — kakao는 검색 자체가 503).
+# provider 라벨은 ExternalProvider.tag() = 소문자 이름
+BUDGET_EFFECT = ('{{ if eq $labels.provider "kakao" }}검색창 검색이 503으로 막힙니다(추천 목록·공유 링크는 됨)'
+                 '{{ else if eq $labels.provider "datanaru" }}도서관 소장·대출이 \'확인 못 함\'으로 보입니다'
+                 '{{ else if eq $labels.provider "yes24" }}새 책 칸이 비어 보입니다'
+                 '{{ else if eq $labels.provider "millie" }}밀리 구독 칸을 확인하지 못합니다'
+                 '{{ else if eq $labels.provider "elibrary" }}전자도서관 검색이 막힙니다'
+                 '{{ else }}{{ $labels.provider }} 칸이 비어 보입니다{{ end }}')
 # featured 섹션 라벨(LOAN 등)을 첫 화면에 보이는 이름으로
 FEATURED_NAME = ('{{ if eq $labels.type "LOAN" }}인기대출{{ else if eq $labels.type "BESTSELLER" }}베스트셀러'
                  '{{ else if eq $labels.type "NEW" }}신간{{ else }}{{ $labels.type }}{{ end }}')
@@ -207,8 +215,9 @@ def build_rules():
             ]),
         Rule(
             uid="cb-budget-blocked", tier=URGENT, title="공급자 하루 예산 차단선 도달",
-            impact="자정(KST)까지 {{ $labels.provider }} 칸이 비어 보입니다",
-            first_check="한 IP가 많이 부른 남용인지 — 정상 트래픽이면 자정까지 기다림",
+            impact="자정(KST)까지 " + BUDGET_EFFECT,
+            first_check="yes24이고 'YES24 하루 한도 소진(RATE_002)'이 같이 왔으면 그 알림부터, 아니면 한 IP가 많이 부른 남용인지 "
+                        "— 정상 트래픽이면 자정까지 기다림",
             expr=(f"max by (provider) (external_budget_used{{{APP}}})\n"
                   f">= on (provider) max by (provider) (external_budget_limit{{{APP}, kind=\"block\"}})"),
             summary="{{ $labels.provider }} 하루 예산 차단선 도달 — 자정(KST)까지 사용자 요청 호출이 막힙니다",
@@ -257,8 +266,9 @@ def build_rules():
         # ---------- 낮 ----------
         Rule(
             uid="cb-section-failed-burn", tier=INFO, title="검색 섹션 실패 소진율",
-            impact="{{ $labels.section }} 칸이 자주 실패로 보입니다(나머지 칸은 정상)",
-            first_check="실패 이유별 건수 — 4xx(키·차단)면 기다려도 안 나음, TIMEOUT이면 대개 공급자가 느린 것",
+            impact="통합 검색의 {{ $labels.section }} 칸이 자주 실패로 보입니다(나머지 칸은 정상)",
+            first_check="실패 이유(TIMEOUT·UNAVAILABLE·RATE_LIMITED)별 건수 — TIMEOUT이면 대개 공급자가 느린 것, "
+                        "UNAVAILABLE이면 공급자 응답 상태도 본다(401·403이면 키·차단이라 기다려도 안 나음)",
             expr=ratio_rule_expr(section_bad, section_total, "section", mins["section_failed_fast"],
                                  ratio("section_failed_fast"), "1h", "5m")
                  + "\n or "
@@ -342,7 +352,7 @@ def build_rules():
             ]),
         Rule(
             uid="cb-budget-80", tier=INFO, title="공급자 하루 예산 80%",
-            impact="이대로면 오늘 안에 {{ $labels.provider }} 칸이 막힐 수 있습니다",
+            impact="이대로면 오늘 안에 차단선에 닿아 자정(KST)까지 " + BUDGET_EFFECT,
             first_check="한 IP가 많이 부른 남용인지",
             expr=(f"max by (provider) (external_budget_used{{{APP}}})\n"
                   f">= on (provider) 0.8 * max by (provider) (external_budget_limit{{{APP}, kind=\"daily\"}})"),
@@ -351,7 +361,8 @@ def build_rules():
         Rule(
             uid="cb-featured-refresh-failed", tier=INFO, title="featured 갱신 실패",
             impact="첫 화면 '" + FEATURED_NAME + "'이 다음 갱신까지 지난 목록으로 보입니다",
-            first_check="로그의 실패 이유(시간 초과·5xx·빈 응답) — 매번 다르면 코드를 볼 일",
+            first_check="로그의 실패 이유(시간 초과·5xx·빈 응답) — 한 번이면 다음 갱신을 기다림, "
+                        "같은 이유가 반복되면 우리 쪽(조회 조건·코드)을 볼 일",
             expr=increase("featured_refresh_total", f'{APP}, result="failure"', "1h", by="type") + " > 0",
             summary=FEATURED_NAME + " 목록 갱신이 실패했습니다 — 다음 갱신까지 지난 목록이 나갑니다",
             runbook=["로그: " + APP_LOGS.replace("-1 hour", "-2 hour") + " | grep -A10 'featured'"]),
@@ -456,7 +467,8 @@ def build_rules():
         # 위 규칙은 사용자 검색이 있어야 판단하지만, 이것은 검색이 없어도 매주 무작위 3곳을 직접 본다
         Rule(
             uid="cb-elibrary-contract-failed", tier=INFO, title="전자도서관 계약 확인 실패",
-            impact="교보 전자도서관 검색이 사용자에게도 깨져 있을 수 있습니다(주간 확인 결과)",
+            impact=('{{ if eq $labels.result "undetermined" }}이번 주 교보 전자도서관 확인을 하지 못했습니다(검사할 사이트를 못 찾음)'
+                    "{{ else }}교보 전자도서관 검색이 사용자에게도 깨져 있을 수 있습니다(주간 확인 결과){{ end }}"),
             first_check="사이트별 판정 로그 — 틀 변경 의심이 많은지, 닿지 않음이 많은지",
             expr=increase("elibrary_contract_check_total", f'{APP}, result=~"vendor_failure|undetermined"', "1h",
                           by="result") + " > 0",

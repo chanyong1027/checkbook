@@ -43,6 +43,13 @@ class RuleSourceTest(unittest.TestCase):
             self.assertNotIn("featured {{", r.summary, r.uid)
         self.assertIn('"LOAN" }}인기대출', rules.FEATURED_NAME)
 
+    def test_예산_알림은_공급자별로_무엇이_막히는지_말한다(self):
+        # kakao가 막히면 빈 칸이 아니라 검색창 검색 자체가 503이다 — 즉시 등급에서 가장 심한 경우를 줄여 말하면 안 된다
+        self.assertIn('"kakao" }}검색창 검색이 503', rules.BUDGET_EFFECT)
+        self.assertIn('"datanaru" }}', rules.BUDGET_EFFECT)
+        for uid in ("cb-budget-blocked", "cb-budget-80"):
+            self.assertIn(rules.BUDGET_EFFECT, next(r for r in RULES if r.uid == uid).impact, uid)
+
     def test_만료_요약은_사람이_읽는_시간이다(self):
         # 값은 만료 뒤 지난 초(예: 4209) — 그대로 두면 'A=4209'처럼 읽을 수 없다
         expired = next(r for r in RULES if r.uid == "cb-featured-expired")

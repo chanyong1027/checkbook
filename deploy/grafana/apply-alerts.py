@@ -228,9 +228,14 @@ def apply_template(grafana, current, text):
     # 버전을 요구하는 Grafana 판에서 덮어쓰기가 충돌로 거절되지 않게 읽은 버전을 그대로 싣는다
     if current.get("version"):
         body["version"] = current["version"]
-    grafana.put_template(TEMPLATE_NAME, body)
+    try:
+        grafana.put_template(TEMPLATE_NAME, body)
+    except ApplyError as e:
+        # 거절된 PUT은 아무것도 바꾸지 않는다(문법 오류도 Grafana가 저장 전에 거절한다)
+        raise ApplyError(f"{e}\n  Grafana의 템플릿은 전 상태 그대로다") from e
     if not _same_template(grafana.get_template(TEMPLATE_NAME), text):
-        raise ApplyError(f"반영 뒤 확인 실패 — Grafana의 템플릿 {TEMPLATE_NAME}이 slack.tmpl과 다름")
+        raise ApplyError(f"반영 뒤 확인 실패 — PUT은 받아들여졌지만 다시 읽은 템플릿 {TEMPLATE_NAME}이 slack.tmpl과 "
+                         "다름. Grafana 화면(Contact points → Notification Templates)에서 지금 내용을 확인")
 
 
 def apply(grafana, folder, groups, write, out, template=None):
@@ -253,10 +258,9 @@ def apply(grafana, folder, groups, write, out, template=None):
         try:
             apply_template(grafana, template_current, template)
         except ApplyError as e:
-            # 규칙과 템플릿은 따로 반영된다. PUT이 실패하면 Grafana에는 전의 템플릿이 그대로 남는다
+            # 규칙과 템플릿은 따로 반영된다(한 번에 묶을 수 없다) — 다시 실행하면 둘 다 원본으로 맞춰진다
             state = "반영됨" if pending else "변경 없음"
-            raise ApplyError(f"{e}\n  템플릿만 실패 — 규칙은 {state}. Grafana의 템플릿은 전 상태 그대로이니 "
-                             "원인을 고친 뒤 다시 실행하면 맞춰진다") from e
+            raise ApplyError(f"{e}\n  템플릿만 실패 — 규칙은 {state}. 원인을 고친 뒤 다시 실행하면 맞춰진다") from e
         print(f"템플릿 {TEMPLATE_NAME} 반영 완료, 다시 읽어 slack.tmpl과 같음을 확인", file=out)
 
 

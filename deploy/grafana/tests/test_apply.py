@@ -333,6 +333,7 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("템플릿만 실패", err)
         self.assertIn("규칙은 반영됨", err)
+        self.assertIn("전 상태 그대로", err)
         self.assertEqual(set(self.fake.rules), self.expected_uids())
 
     def test_템플릿_반영_뒤_다르면_실패(self):
@@ -341,6 +342,8 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("반영 뒤 확인 실패", err)
         self.assertIn("템플릿", err)
+        # PUT은 받아들여졌으니 '전 상태 그대로'라고 말하면 틀린 안내다
+        self.assertNotIn("전 상태 그대로", err)
 
     def fake_token_env(self, token, url=None):
         url = url or f"http://127.0.0.1:{self.fake.server.server_address[1]}"
@@ -363,10 +366,17 @@ class SlackTemplateFileTest(unittest.TestCase):
         self.assertIn('define "checkbook.text"', self.text)
 
     def test_규칙이_싣는_주석만_읽는다(self):
-        # 이름이 어긋나면 Slack에 빈 줄이 나간다
+        # 이름이 어긋나면 Slack에 빈 줄이 나간다. Error는 Grafana가 질의 오류 알림에 다는 annotation
         used = set(re.findall(r"\.Annotations\.(\w+)", self.text))
         self.assertTrue(used)
-        self.assertLessEqual(used, set(apply_alerts.rules.ANNOTATION_KEYS))
+        self.assertLessEqual(used, set(apply_alerts.rules.ANNOTATION_KEYS) | {"Error"})
+
+    def test_질의_오류_알림은_장애와_다르게_보인다(self):
+        # 질의가 깨지면 Grafana는 규칙의 라벨·annotation을 복사한 DatasourceError 알림을 보낸다(alertname만 바뀜).
+        # 규칙의 요약·왜 문제를 그대로 그리면 값이 빈 채 진짜 장애처럼 읽히고 오류 원인은 안 보인다
+        for needle in ('eq .Labels.alertname "DatasourceError"', 'eq .Labels.alertname "DatasourceNoData"',
+                       ".Labels.rulename", "with .Annotations.Error"):
+            self.assertIn(needle, self.text)
 
     def test_선택_칸은_비어_있으면_줄째_빠진다(self):
         # Grafana가 만드는 DatasourceError·NoData 알림에는 이 칸이 없다 — '왜 문제: '만 덩그러니 나오면 안 된다
