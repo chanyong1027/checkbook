@@ -239,7 +239,8 @@ def fire_test(grafana, folder, datasource_uids, out, wait_seconds=FIRE_TEST_WAIT
     알림 경로는 끝까지 시험한다). 끝나면 지운다 — 실패해도 지우기는 한다"""
     test_rules = [
         rules.Rule(uid=f"cb-fire-test-{tier}", tier=tier, title=f"시험 알림({tier})", expr="vector(1)",
-                   summary="PR-B 반영 확인용 시험 알림입니다. 무시하세요", runbook=["몇 분 뒤 해소 알림이 옵니다"])
+                   summary="PR-B 반영 확인용 시험 알림입니다. 무시하세요", runbook=["몇 분 뒤 해소 알림이 옵니다"],
+                   impact="없음 — 알림 경로 확인용", first_check="몇 분 뒤 풀림 알림이 오는지")
         for tier in (rules.URGENT, rules.INFO)
     ]
     body = {

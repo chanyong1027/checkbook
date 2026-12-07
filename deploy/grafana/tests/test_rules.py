@@ -28,10 +28,30 @@ class RuleSourceTest(unittest.TestCase):
         no_data_alerting = [r.uid for r in RULES if r.no_data == "Alerting"]
         self.assertEqual(no_data_alerting, ["cb-app-down"])
 
+    def test_규칙마다_왜_문제와_먼저_볼_것이_있다(self):
+        # Slack 본문의 '왜 문제'·'먼저 볼 것' 줄이 된다. 비면 알림이 무엇을 할지 말해 주지 못한다(PagerDuty 알림 원칙)
+        for r in RULES:
+            self.assertTrue(r.impact.strip(), f"{r.uid}: impact")
+            self.assertTrue(r.first_check.strip(), f"{r.uid}: first_check")
+
+    def test_featured_요약은_한국어_이름이다(self):
+        # LOAN·BESTSELLER·NEW 같은 내부 이름 대신 화면에 보이는 섹션 이름으로 읽혀야 한다
+        featured = [r for r in RULES if r.uid.startswith("cb-featured-")]
+        self.assertEqual(len(featured), 3)
+        for r in featured:
+            self.assertIn(rules.FEATURED_NAME, r.summary, r.uid)
+            self.assertNotIn("featured {{", r.summary, r.uid)
+        self.assertIn('"LOAN" }}인기대출', rules.FEATURED_NAME)
+
+    def test_만료_요약은_사람이_읽는_시간이다(self):
+        # 값은 만료 뒤 지난 초(예: 4209) — 그대로 두면 'A=4209'처럼 읽을 수 없다
+        expired = next(r for r in RULES if r.uid == "cb-featured-expired")
+        self.assertIn("humanizeDuration $values.A.Value", expired.summary)
+
     def test_요약의_라벨은_식이_남기는_라벨이다(self):
         # {{ $labels.section }}을 쓰는데 식이 section으로 묶지 않으면 Slack에 빈 값이 나간다
         for r in RULES:
-            for label in re.findall(r"\$labels\.(\w+)", r.summary + " ".join(r.runbook)):
+            for label in re.findall(r"\$labels\.(\w+)", r.summary + " ".join(r.runbook) + r.impact + r.first_check):
                 kept = (re.search(rf"by \([^)]*\b{label}\b", r.expr)
                         or f'"{label}", "' in r.expr  # label_replace로 단 라벨
                         # 묶지 않는 서버 규칙은 node_filesystem 시리즈의 라벨이 그대로 남는다
@@ -97,6 +117,19 @@ class GrafanaJsonTest(unittest.TestCase):
                      for g, body in self.groups.items()}
         self.assertEqual(receivers, {"checkbook-urgent": {"slack-urgent"}, "checkbook-info": {"slack-info"}})
         self.assertEqual(sum(len(b["rules"]) for b in self.groups.values()), len(RULES))
+
+    def test_알림_주석은_다섯_칸이고_등급_문구를_싣는다(self):
+        # Slack 템플릿(slack.tmpl)이 이 이름들을 읽는다. 등급 문구는 '언제까지' 줄이 된다
+        by_uid = {r.uid: r for r in RULES}
+        for body in self.groups.values():
+            for g in body["rules"]:
+                source = by_uid[g["uid"]]
+                notes = g["annotations"]
+                self.assertEqual(set(notes), set(rules.ANNOTATION_KEYS), g["uid"])
+                self.assertEqual(notes["urgency"], rules.TIERS[source.tier]["urgency"], g["uid"])
+                self.assertEqual(notes["impact"], source.impact, g["uid"])
+                self.assertEqual(notes["first_check"], source.first_check, g["uid"])
+        self.assertNotEqual(rules.TIERS[rules.URGENT]["urgency"], rules.TIERS[rules.INFO]["urgency"])
 
     def test_규칙_모양(self):
         for body in self.groups.values():
