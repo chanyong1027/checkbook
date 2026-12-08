@@ -1,10 +1,11 @@
-import { useEffect, type MouseEvent, type ReactNode } from 'react'
+import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
+import { loadStatsOff, saveStatsOff } from '../utils/beacon.ts'
 
 /** 문의처. 푸터와 처리방침이 같은 값을 쓴다 */
 export const CONTACT_EMAIL = 'chanyong0257@gmail.com'
 
 /** 시행일. 내용을 바꾸면 이 날짜와 10항을 함께 고친다 */
-const EFFECTIVE_DATE = '2026년 12월 7일'
+const EFFECTIVE_DATE = '2026년 12월 9일'
 
 const SECTIONS = [
   { id: 'items', title: '처리하는 정보와 목적' },
@@ -25,7 +26,7 @@ const ITEMS: { kind: string; when?: string; items: string; purpose: string }[] =
   {
     kind: '접속 기록',
     when: '서비스 이용 시 자동 생성',
-    items: 'IP 주소, 접속 시각, 검색어와 본 책, 조회한 도서관, 누른 바깥 링크의 종류, 처음 방문 뒤 지난 기간, 내 도서관 설정이 있는지 여부, 화면 오류 내용, 브라우저·기기 종류, 들어온 경로',
+    items: 'IP 주소, 접속 시각, 방문자 번호, 검색어와 본 책, 조회한 도서관, 누른 바깥 링크의 종류, 내 도서관 설정이 있는지 여부, 화면 오류 내용, 브라우저·기기 종류, 들어온 경로',
     purpose: '서비스 제공, 과도한 이용 차단, 오류 해결, 이용 통계',
   },
   {
@@ -61,6 +62,37 @@ const note = 'text-meta text-ink-600'
 const list = 'list-disc pl-5 space-y-1 ' + p
 const cell = 'px-3 py-2.5 align-top text-left max-sm:block max-sm:px-0 max-sm:py-0.5 ' +
   'max-sm:before:block max-sm:before:content-[attr(data-label)] max-sm:before:text-caption max-sm:before:font-semibold max-sm:before:text-ink-500'
+
+/** 처리방침 안의 "사용 통계 보내지 않기" 스위치. 보낼 때마다 이 값을 읽어 이미 열린 다른 탭도 다음 전송부터 멈춘다 */
+function StatsSwitch() {
+  const [off, setOff] = useState(loadStatsOff)
+  const [failed, setFailed] = useState(false)
+  return (
+    <div className="mt-3 rounded-xl border border-ink-100 px-4 py-3.5">
+      <label className="flex min-h-11 cursor-pointer items-center gap-3 text-body font-semibold text-ink-900">
+        <input
+          type="checkbox"
+          role="switch"
+          checked={off}
+          onChange={e => {
+            const next = e.target.checked
+            const saved = saveStatsOff(next)
+            setFailed(!saved)
+            if (saved) setOff(next)
+          }}
+          aria-describedby="stats-switch-note"
+          className="h-5 w-5 accent-primary"
+        />
+        사용 통계 보내지 않기
+      </label>
+      <p id="stats-switch-note" className={`mt-1 ${note}`}>
+        켜면 위 기록과 방문자 번호를 보내지 않고 저장된 번호를 지웁니다. 브라우저의 추적 거부 신호(GPC)도 따릅니다. 사이트 데이터를
+        지우면 이 설정도 지워집니다.
+      </p>
+      {failed && <p role="alert" className={`mt-1 ${note}`}>이 브라우저는 사이트 데이터 저장을 막아 설정을 저장하지 못했습니다.</p>}
+    </div>
+  )
+}
 
 function Section({ id, children }: { id: SectionId; children: ReactNode }) {
   const n = SECTIONS.findIndex(s => s.id === id) + 1
@@ -146,9 +178,10 @@ export function PrivacyPage() {
         <Section id="retention">
           <ul className={list}>
             <li>
-              <strong className="font-semibold text-ink-900">접속 기록</strong>: 14일 뒤 자동으로 삭제합니다. 이용 통계를 위해 IP를 알아볼 수
-              없게 바꾼 자료만 남기며, 이 자료도 일정 양을 넘으면 오래된 것부터 삭제합니다.
+              <strong className="font-semibold text-ink-900">접속 기록</strong>: 14일 뒤 자동으로 삭제합니다. 이용 통계를 위해 IP와 방문자 번호를
+              알아볼 수 없게 바꾼 자료만 남기며, 이 자료도 일정 양을 넘으면 오래된 것부터 삭제합니다.
             </li>
+            <li><strong className="font-semibold text-ink-900">방문 통계</strong>: 방문자 번호와 이용한 날짜를 35일 뒤 자동으로 삭제합니다.</li>
             <li>
               <strong className="font-semibold text-ink-900">서비스 작동 기록</strong>: 오류 해결을 위해 검색어와 일부를 가린 IP가 남을 수 있으며,
               일정 양을 넘으면 오래된 것부터 삭제합니다.
@@ -185,13 +218,15 @@ export function PrivacyPage() {
 
         <Section id="auto">
           <p className={p}>
-            CheckBook은 이용자를 식별하는 쿠키를 쓰지 않습니다. 최근 검색어와 내 도서관 설정은 이 기기의 브라우저에 저장되며, 저장한 도서관은
-            소장 여부를 조회할 때만 서버로 전송됩니다. 브라우저의 사이트 데이터 삭제로 지울 수 있습니다.
+            최근 검색어와 내 도서관 설정은 이 기기의 브라우저에 저장되며, 저장한 도서관은 소장 여부를 조회할 때만 서버로 전송됩니다.
+            브라우저의 사이트 데이터 삭제로 지울 수 있습니다.
           </p>
           <p className={`mt-2 ${p}`}>
-            서비스 개선을 위해 누른 바깥 링크의 종류(도서관 사이트, 서점 등), 처음 방문 뒤 지난 기간(오늘·1일·1주·1달 등 구간), 내 도서관
-            설정이 있는지 여부, 화면 오류 내용을 접속 기록으로 남깁니다. 이를 위해 처음 방문한 날짜를 이 기기의 브라우저에 저장합니다.
+            서비스 개선을 위해 누른 바깥 링크의 종류(도서관 사이트, 서점 등), 내 도서관 설정이 있는지 여부, 화면 오류 내용을 접속 기록으로
+            남깁니다. 방문자 수를 세기 위해 무작위 방문자 번호를 이 기기의 브라우저에 저장하고 이 기록과 함께 보냅니다.
           </p>
+          <StatsSwitch />
+          <p className={`mt-3 ${note}`}>접속 보안을 위해 Cloudflare가 자동화된 접근(봇)을 가려내는 쿠키를 둘 수 있습니다.</p>
           <p className={`mt-2 ${note}`}>
             지도는 카카오 지도를 사용합니다. 지도를 볼 때 브라우저가 카카오에 직접 접속하며, 이 정보는 카카오의 개인정보 처리방침을 따릅니다.
           </p>
@@ -240,6 +275,10 @@ export function PrivacyPage() {
 
         <Section id="changes">
           <p className={p}>이 처리방침은 {EFFECTIVE_DATE}부터 적용됩니다. 내용이 바뀌면 이 페이지에 시행일과 함께 알립니다.</p>
+          <p className={`mt-2 ${note}`}>
+            2026년 12월 7일 판과 달라진 점: 방문자 번호를 브라우저에 저장해 보내고 35일 동안 보관합니다(1·2·5항). 처음 방문 뒤 지난 기간은 더
+            모으지 않습니다.
+          </p>
         </Section>
       </article>
     </div>

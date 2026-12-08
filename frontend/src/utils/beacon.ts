@@ -1,12 +1,16 @@
 /**
  * 사용 신호(비컨). 브라우저가 `/ev?…`로 짧은 POST를 보내면 Nginx가 앱에 넘기지 않고 204로 답하고 접근 로그에 그 줄만 남긴다
  * (서버 저장소 없음 — 접근 로그 14일, IP를 날짜별 해시로 바꾼 사본으로 보존. 설계 notes/todo/2026-11-29-실사용-관측-빈틈.md "4번").
- * 싣는 것은 아래 세 가지뿐이고 ID·쿠키는 없다. 실패하거나 막혀도(광고 차단기) 화면 동작은 바뀌지 않는다.
- *   t=visit  탭당 한 번. r=처음 온 날로부터 며칠 만인지, lib=내 도서관 설정이 있는지
+ * 싣는 것은 아래 네 가지뿐이다. 실패하거나 막혀도(광고 차단기) 화면 동작은 바뀌지 않는다.
+ *   t=visit  탭당 한 번. lib=내 도서관 설정이 있는지
+ *   t=act    검색 첫 쪽 실행, 상세 열기. k=search|detail(검색어·ISBN은 싣지 않는다)
  *   t=out    바깥 링크를 누를 때. k=링크 종류(data-out), from=sum이면 한눈 요약 칸
  *   t=err    화면 JS 오류. m=메시지 앞 100자, at=파일:줄:칸
+ * err을 뺀 셋에는 브라우저 ID(id=, visitorId.ts)를 싣는다. 통계를 끄거나(처리방침 스위치) 브라우저가 GPC를 보내면 아무것도 보내지 않는다.
+ * 검색·상세 API 요청에는 ID를 싣지 않는다(ID와 검색어·본 책을 잇지 않는다 — 설계 notes/plans/2026-12-08-방문자-익명ID-설계.md).
  */
 import { LEGACY_ELIB_KEY, PREFERENCES_KEY, normalizePreferences, type KeyValueStore } from '../preferences/preferences.ts'
+import { forgetVisitorId, newUuid, visitorId } from './visitorId.ts'
 
 export const BEACON_PATH = '/ev'
 
@@ -16,33 +20,18 @@ export const OUT_KINDS = [
 ] as const
 export type OutKind = (typeof OUT_KINDS)[number]
 
+/** 되돌리기: false로 두면 ID를 싣지 않고 저장된 ID를 지운다(다른 신호는 그대로 보낸다) */
+export const SEND_VISITOR_ID = true
+
+/** 통계 끔 표시('1'). 처리방침의 "사용 통계 보내지 않기" 스위치가 쓴다 */
+export const NO_STATS_KEY = 'cb_no_stats'
+/** 예전 화면이 r=를 만들려고 남긴 첫 방문일. 이제 쓰지 않아 지운다 */
 const FIRST_DAY_KEY = 'cb_first_day'
 const VISIT_SENT_KEY = 'cb_visit_sent'
 const MAX_MESSAGE = 100
 const MAX_ERRORS_PER_PAGE = 5
 
-export type VisitBucket = 'new' | '0d' | '1d' | '7d' | '30d' | 'old' | 'na'
-
-/** 로컬 날짜 YYYY-MM-DD */
-export function localDay(date: Date): string {
-  const m = String(date.getMonth() + 1).padStart(2, '0')
-  const d = String(date.getDate()).padStart(2, '0')
-  return `${date.getFullYear()}-${m}-${d}`
-}
-
-/** 처음 온 날과 오늘 사이를 구간으로. 처음 온 날을 모르면 new, 형식이 깨졌으면 na */
-export function visitBucket(firstDay: string | null, today: string): VisitBucket {
-  if (firstDay === null) return 'new'
-  const a = Date.parse(`${firstDay}T00:00:00Z`)
-  const b = Date.parse(`${today}T00:00:00Z`)
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(firstDay) || Number.isNaN(a) || Number.isNaN(b)) return 'na'
-  const days = Math.round((b - a) / 86_400_000)
-  if (days <= 0) return '0d'
-  if (days === 1) return '1d'
-  if (days <= 7) return '7d'
-  if (days <= 30) return '30d'
-  return 'old'
-}
+export type ActKind = 'search' | 'detail'
 
 export function isOutKind(value: string | undefined): value is OutKind {
   return value !== undefined && (OUT_KINDS as readonly string[]).includes(value)
@@ -86,9 +75,71 @@ export function beaconUrl(params: Record<string, string>): string {
   return `${BEACON_PATH}?${new URLSearchParams(params)}`
 }
 
+/** 통계를 껐는지. 저장소가 막혔으면 끌 수도 없었으니 false */
+export function statsOff(local: KeyValueStore | null): boolean {
+  try {
+    return local?.getItem(NO_STATS_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+/** 스위치. 켜면 저장된 ID도 지운다. 저장하지 못했으면 false */
+export function setStatsOff(local: KeyValueStore | null, off: boolean): boolean {
+  if (!local) return false
+  try {
+    if (off) local.setItem(NO_STATS_KEY, '1')
+    else local.removeItem(NO_STATS_KEY)
+  } catch {
+    return false
+  }
+  if (off) forgetVisitorId(local)
+  return true
+}
+
+export interface SendOptions {
+  /** 브라우저의 Global Privacy Control 신호 */
+  gpc: boolean
+  /** SEND_VISITOR_ID */
+  sendId: boolean
+  newId: () => string
+}
+
+/**
+ * 실제로 보낼 값. 보내지 않을 때 null. 보낼 때마다 저장소를 다시 읽어 다른 탭에서 통계를 꺼도 다음 전송부터 멈춘다.
+ * 통계 끔·GPC면 err까지 아무것도 보내지 않는다
+ */
+export function outgoing(params: Record<string, string>, local: KeyValueStore | null, opts: SendOptions): Record<string, string> | null {
+  if (opts.gpc || statsOff(local)) {
+    forgetVisitorId(local)
+    return null
+  }
+  if (params.t === 'err') return params // 오류 메시지는 사람과 잇지 않는다
+  if (!opts.sendId) {
+    forgetVisitorId(local)
+    return params
+  }
+  const id = visitorId(local, opts.newId)
+  return id ? { ...params, id } : params
+}
+
+export function actParams(k: ActKind): Record<string, string> {
+  return { t: 'act', k }
+}
+
+function gpcOn(): boolean {
+  try {
+    return (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl === true
+  } catch {
+    return false
+  }
+}
+
 function send(params: Record<string, string>): void {
   try {
-    const url = beaconUrl(params)
+    const p = outgoing(params, localStore(), { gpc: gpcOn(), sendId: SEND_VISITOR_ID, newId: () => newUuid(crypto) })
+    if (!p) return
+    const url = beaconUrl(p)
     if (typeof navigator.sendBeacon === 'function' && navigator.sendBeacon(url)) return
     void fetch(url, { method: 'POST', keepalive: true }).catch(() => {})
   } catch {
@@ -99,11 +150,25 @@ function send(params: Record<string, string>): void {
 function safeStore(get: () => Storage): KeyValueStore | null {
   try {
     const s = get()
-    s.getItem(FIRST_DAY_KEY)
+    s.getItem(NO_STATS_KEY)
     return s
   } catch {
     return null // 저장소를 막은 브라우저(일부 사생활 보호 모드)
   }
+}
+
+function localStore(): KeyValueStore | null {
+  return typeof window === 'undefined' ? null : safeStore(() => window.localStorage)
+}
+
+/** 처리방침 스위치가 읽는다 */
+export function loadStatsOff(): boolean {
+  return statsOff(localStore())
+}
+
+/** 처리방침 스위치가 쓴다. 저장하지 못했으면 false */
+export function saveStatsOff(off: boolean): boolean {
+  return setStatsOff(localStore(), off)
 }
 
 /**
@@ -127,28 +192,28 @@ export function hasSavedLibraries(local: KeyValueStore): boolean {
 }
 
 /**
- * 이번 탭의 방문 신호. 이 탭에서 이미 보냈으면 null. 저장소가 없거나(null) 던져도 신호는 만든다(r=na) —
+ * 이번 탭의 방문 신호. 이 탭에서 이미 보냈으면 null. 저장소가 없거나(null) 던져도 신호는 만든다 —
  * 그때는 탭당 한 번을 지키지 못하고 새로고침마다 보낸다
  */
-export function visitParams(local: KeyValueStore | null, session: KeyValueStore | null, today: string): Record<string, string> | null {
+export function visitParams(local: KeyValueStore | null, session: KeyValueStore | null): Record<string, string> | null {
   try {
     if (session?.getItem(VISIT_SENT_KEY)) return null
     session?.setItem(VISIT_SENT_KEY, '1')
   } catch { /* 탭당 한 번을 못 지켜도 보낸다 */ }
 
-  let r: VisitBucket = 'na'
   let lib = '0'
   if (local) {
-    try {
-      const first = local.getItem(FIRST_DAY_KEY)
-      r = visitBucket(first, today)
-      if (first === null) local.setItem(FIRST_DAY_KEY, today)
-    } catch { r = 'na' }
     try {
       lib = hasSavedLibraries(local) ? '1' : '0'
     } catch { /* 설정을 못 읽으면 0 */ }
   }
-  return { t: 'visit', r, lib }
+  return { t: 'visit', lib }
+}
+
+export function dropFirstDay(local: KeyValueStore | null): void {
+  try {
+    local?.removeItem(FIRST_DAY_KEY)
+  } catch { /* 막힌 저장소에는 지울 것도 없다 */ }
 }
 
 /** data-out이 달린 요소의 신호. 도서관 POST 폼은 submit에서만 센다(폼 안 버튼 클릭까지 세면 두 번) */
@@ -174,7 +239,9 @@ let started = false
 export function startBeacon(): void {
   if (started || typeof window === 'undefined') return
   started = true
-  const visit = visitParams(safeStore(() => window.localStorage), safeStore(() => window.sessionStorage), localDay(new Date()))
+  const local = localStore()
+  dropFirstDay(local)
+  const visit = visitParams(local, safeStore(() => window.sessionStorage))
   if (visit) send(visit)
 
   const onClick = (e: MouseEvent) => {
@@ -200,4 +267,10 @@ export function startBeacon(): void {
     const p = errors.params(rejectionMessage(e.reason))
     if (p) send(p)
   })
+}
+
+/** 검색 첫 쪽 실행·상세 열기. 종류만 보낸다 */
+export function sendActivity(k: ActKind): void {
+  if (typeof window === 'undefined') return
+  send(actParams(k))
 }
