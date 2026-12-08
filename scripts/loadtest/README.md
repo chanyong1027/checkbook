@@ -160,7 +160,8 @@ closed-loop(VU)은 시스템이 느려지면 유입도 줄어드는 coordinated 
 > `public_library_failed`로 옮겨 가므로(합은 같다) FAILED율은 그 전 측정과 직접 비교하지 않는다. 정보나루 실패 때 만료된 스냅샷 대체도 없어졌다.
 
 > ⚠️ 12-09부터 `/api/search`는 `lat`·`lon`을 무시하고 공공도서관을 조회하지 않는다(배치 API가 맡음). 이 디렉터리의 k6 스크립트는
-> 좌표를 보내도 도서관 fan-out이 일어나지 않아 PUBLIC_LIBRARY가 늘 SKIPPED이고 `public_library_*` 지표는 0이다. 그 전 측정(M1 포함)과 비교하지 않는다.
+> 좌표를 보내도 도서관 fan-out이 일어나지 않아 PUBLIC_LIBRARY가 늘 SKIPPED이고 `public_library_*` 지표는 0, `search_available`(가용률)도 0%다(장애 아님).
+> 아래 [3] 동작 확인의 "publicLibraries에 5곳"도 맞지 않는다. 그 전 측정(M1 포함)과 비교하지 않는다.
 
 런 직후 판정 게이트(스크립트 출력에서 순서대로 확인):
 1. **http rps ≈ 목표 도착률(±2%)** — 괴리 시 결과 폐기하고 하네스부터 의심(§7 시계 표류 사례:

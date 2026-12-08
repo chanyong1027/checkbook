@@ -46,7 +46,7 @@ import java.util.concurrent.TimeoutException;
  * </ol>
  * 공공도서관은 조회하지 않는다 — 화면이 배치 API(/api/public-libraries/availability/batch)로 따로 부른다(D7-1).
  * 칸 상태만 남긴다: 화면이 NON_STANDARD_ISBN으로 위치 요청·요약 문구를 정한다. 정상 ISBN은 NO_LOCATION이다
- * (이름은 옛 뜻이지만 화면·하루 보고서·알림 시험이 이 값을 쓰므로 바꾸지 않는다).
+ * (이름은 옛 뜻이지만 하루 보고서·알림 시험·화면 타입이 이 값을 쓰므로 바꾸지 않는다).
  * 섹션 상태와 failures는 데드라인 뒤 각 작업의 상태를 한 번씩 읽어 함께 만든다. 그래서 FAILED 섹션에는
  * failures가 정확히 하나, SUCCESS·SKIPPED에는 없다(계약 2절). 늦게 끝난 작업이 목록을 바꾸지 못한다.
  */

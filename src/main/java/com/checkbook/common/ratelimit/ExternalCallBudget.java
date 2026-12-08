@@ -141,13 +141,6 @@ public class ExternalCallBudget {
         addPending(key, countedOn);
     }
 
-    /** 차단선에 닿았으면 {@link DailyBudgetExceededException}. 호출이 아니라 결과 해석용이라 세지 않는다. */
-    public void throwIfExhausted(ExternalProvider provider) {
-        if (isExhausted(provider)) {
-            throw new DailyBudgetExceededException(provider, counter.untilReset());
-        }
-    }
-
     // ---- DB 동기화(ExternalCallBudgetSyncer)용 ----
 
     /** DB에 더할 증가분 하나 */
