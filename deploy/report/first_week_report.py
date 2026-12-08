@@ -17,6 +17,7 @@ import collections
 import contextlib
 import dataclasses
 import datetime as dt
+import fcntl
 import glob
 import gzip
 import json
@@ -78,9 +79,15 @@ VISITOR_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-
 ACT_KINDS = ("search", "detail")  # t=act의 k=. 활성(DAU·MAU) = 검색 첫 쪽 실행 또는 상세 열기
 
 
-def visitor_id(q):
-    v = q.get("id", "").lower()
-    return v if VISITOR_ID_RE.fullmatch(v) else None
+def visitor_id(query):
+    """쿼리 원문에서 첫 'id=' 값. 키를 디코딩하지 않는다 — 장기 사본(noip.py)이 원문 'id='만 해시하므로,
+    '%69d='처럼 인코딩한 키를 여기서 ID로 세면 사본에는 원문이 남는 ID가 생긴다"""
+    for part in query.split("&"):
+        key, _, value = part.partition("=")
+        if key == "id":
+            value = value.lower()
+            return value if VISITOR_ID_RE.fullmatch(value) else None
+    return None
 
 
 def _ids():
@@ -115,7 +122,7 @@ class BeaconSummary:
             self.outs[kind] += 1
             if q.get("from") == "sum":
                 self.outs_from_summary[kind] += 1
-        vid = visitor_id(q)
+        vid = visitor_id(query)
         if vid is None:
             self.no_id += 1
             return
@@ -515,14 +522,16 @@ def _id_store_tmp(path):
     return path + ".tmp"
 
 
+def _today_kst():
+    return dt.datetime.now(KST).date()
+
+
 def write_id_store(path, days):
-    """임시 파일(600)에 다 쓴 뒤 바꿔 넣는다 — 도중에 죽어도 옛 파일이 온전히 남는다"""
-    folder = os.path.dirname(os.path.abspath(path))
-    os.makedirs(folder, mode=0o700, exist_ok=True)
+    """임시 파일(600)에 다 쓴 뒤 바꿔 넣는다 — 도중에 죽어도 옛 파일이 온전히 남는다. 부르는 쪽이 잠금을 쥐고 있다"""
     tmp = _id_store_tmp(path)
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # 바로 앞에서 지웠으니 새로 만든다(O_EXCL). 누가 심어 둔 링크를 따라가 다른 파일에 쓰지 않게(O_NOFOLLOW)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
-        os.fchmod(fd, 0o600)  # 이미 있던 파일이면 mode 인자가 안 걸린다
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             for d in sorted(days):
                 f.write(f"{d}\t{ID_STORE_OK}\t{len(days[d])}\n")
@@ -541,20 +550,37 @@ def apply_id_store(rep, path):
     - 접근 로그를 온전히 읽지 못한 날(수집 안 됨·일부만)은 쓰지 않는다 — 다시 돌릴 때 정상 기록을 덮지 않게
     - 파일에 #ok 날이 아직 없으면 그날 활성(act) ID가 있을 때만 쓴다 — 화면이 ID를 보내기 전 날이 '활성 0명'으로 남지
       않게. 머지 뒤 손으로 보낸 확인용 visit 하나로 시작되지 않도록 visit·out이 아니라 act로 본다
-    - 35일 지난 줄과 쓰다 남은 임시 파일은 쓰지 않는 날에도 지운다"""
+    - 아직 끝나지 않은 날(오늘·미래 날짜)은 쓰지 않는다
+    - 35일 지난 줄과 쓰다 남은 임시 파일은 쓰지 않는 날에도 지운다. 기준은 실제 날짜(KST 어제)다 — 날짜를 잘못 넣어
+      돌려도 기록이 지워지지 않게, 보고서가 하루 이틀 안 돌아도 처리방침의 '35일 뒤 삭제'는 다음 실행에 지켜지게
+    - cron과 손 실행이 겹치지 않게 잠금 파일을 쥔다"""
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    lock_fd = os.open(path + ".lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        return _apply_id_store_locked(rep, path)
+    finally:
+        os.close(lock_fd)  # 닫으면 잠금도 풀린다
+
+
+def _apply_id_store_locked(rep, path):
     with contextlib.suppress(FileNotFoundError):
         os.unlink(_id_store_tmp(path))
     days = read_id_store(path)
     b = rep.access.beacon if rep.access else None
     complete = _ok(rep, "Nginx 접근 로그") and "Nginx 접근 로그" not in rep.partial
+    today = _today_kst()
     hist = VisitorHistory()
     changed = False
-    if not complete:
+    if rep.day >= today:
+        hist.not_written = "아직 끝나지 않은 날이나 미래 날짜라 쓰지 않음"
+    elif not complete:
         hist.not_written = "그날 접근 로그를 다 읽지 못해 쓰지 않음(다시 돌리면 그날만 씀)"
     elif days or b.active:
         days[rep.day] = set(b.active)
         changed = True
-    oldest = max([rep.day, *days]) - dt.timedelta(days=ID_STORE_KEEP_DAYS - 1)
+    oldest = today - dt.timedelta(days=ID_STORE_KEEP_DAYS)  # 어제 - 34일
     if any(d < oldest for d in days):
         days = {d: v for d, v in days.items() if d >= oldest}
         changed = True
@@ -563,11 +589,12 @@ def apply_id_store(rep, path):
     if b is None:
         return hist
     prior = [v for d, v in days.items() if rep.day - dt.timedelta(days=MAU_DAYS) <= d < rep.day]
+    # MAU는 기록한 날만으로 센다 — 쓰지 않은 날의 활성까지 넣으면 '며칠치'와 범위가 어긋난다
     recent = [v for d, v in days.items() if rep.day - dt.timedelta(days=MAU_DAYS - 1) <= d <= rep.day]
     hist.prior_days, hist.mau_days = len(prior), len(recent)
     hist.returning = len(b.active & set().union(*prior))
-    if recent or b.active:
-        hist.mau = len(b.active.union(*recent))
+    if recent:
+        hist.mau = len(set().union(*recent))
     return hist
 
 

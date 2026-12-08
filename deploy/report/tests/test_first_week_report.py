@@ -699,8 +699,10 @@ class VisitorBeaconTest(unittest.TestCase):
 
     def test_UUID_모양이_아닌_ID는_ID_없음이다(self):
         b = self.beacon(ev("t=visit&lib=0&id=abc"), ev("t=act&k=search&id=" + "a" * 36),
-                        ev(f"t=act&k=search&id={vid(1)}x"), ev("t=act&k=search&id="), ev("t=act&k=search"))
-        self.assertEqual((len(b.visitors), len(b.active), b.no_id), (0, 0, 5))
+                        ev(f"t=act&k=search&id={vid(1)}x"), ev("t=act&k=search&id="), ev("t=act&k=search"),
+                        # 키를 인코딩한 id는 장기 사본(noip.py)이 해시하지 못한다 → 보고서도 원문 키 'id'만 읽는다
+                        ev(f"t=act&k=search&%69d={vid(2)}"), ev(f"t=act&k=search&ID={vid(3)}"))
+        self.assertEqual((len(b.visitors), len(b.active), b.no_id), (0, 0, 7))
 
     def test_대문자_UUID는_같은_ID로_본다(self):
         b = self.beacon(ev(f"t=act&k=search&id={vid(1).upper().replace('-4000-', '-4ABC-')}"),
@@ -737,6 +739,10 @@ class IdStoreTest(unittest.TestCase):
         self.dir = tempfile.TemporaryDirectory()
         self.addCleanup(self.dir.cleanup)
         self.path = os.path.join(self.dir.name, "sub", "active-ids.tsv")  # 폴더가 없으면 만든다
+        # 35일 정리는 실제 날짜(KST 오늘) 기준이다. 시험은 DAY 다음 날을 오늘로 둔다(cron이 어제치를 도는 날)
+        today = mock.patch.object(r, "_today_kst", lambda: DAY + dt.timedelta(days=1))
+        today.start()
+        self.addCleanup(today.stop)
 
     def seed(self, days):
         """{날짜: [ID 번호]} → 파일. 값이 None이면 상태 줄 없이 ID 줄만(쓰다 만 것처럼)"""
@@ -780,6 +786,29 @@ class IdStoreTest(unittest.TestCase):
         self.assertFalse(os.path.exists(self.path))
         self.run_day(id_day(1, active=[1]))
         self.assertTrue(os.path.exists(self.path))
+
+    def test_미래_날짜로_돌리면_ID_파일을_건드리지_않는다(self):
+        self.seed({DAY - dt.timedelta(days=1): [1], DAY: [2]})
+        before = self.stored()
+        rep = self.run_day(id_day(1, active=[3]), day=DAY + dt.timedelta(days=400))
+        self.assertEqual(self.stored(), before)
+        self.assertIn("미래 날짜", r.render(rep))
+
+    def test_옛_날짜를_다시_돌려도_최근_기록은_남는다(self):
+        self.seed({DAY: [2]})
+        self.run_day(id_day(1, active=[3]), day=DAY - dt.timedelta(days=10))
+        self.assertIn(f"{DAY}\t{vid(2)}", self.stored())
+
+    def test_그날을_기록하지_않았으면_MAU에_넣지_않는다(self):
+        # 일부만 읽은 날의 활성은 기록에 없으니 MAU(며칠치와 같은 범위)에도 넣지 않는다
+        self.seed({DAY - dt.timedelta(days=1): [1]})
+        rep = self.run_day(id_day(1, active=[2, 3]), partial_files=["access.log.1(EOFError)"])
+        self.assertEqual((rep.visitors.mau, rep.visitors.mau_days), (1, 1))
+
+    def test_수집_첫날을_일부만_읽었으면_MAU는_수집_전이다(self):
+        rep = self.run_day(id_day(1, active=[1]), partial_files=["access.log.1(EOFError)"])
+        self.assertIsNone(rep.visitors.mau)
+        self.assertNotIn("MAU", r.summary_line(rep))
 
     def test_쓰다_남은_임시_파일은_다음_실행이_지운다(self):
         os.makedirs(os.path.dirname(self.path))
