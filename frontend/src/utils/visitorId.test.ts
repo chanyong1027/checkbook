@@ -29,9 +29,10 @@ test('ID: 저장값 모양이 틀리면 새로 만든다', () => {
   assert.equal(local.map.get(VISITOR_ID_KEY), B)
 })
 
-test('ID: 두 탭이 동시에 만들면 저장소에 남은 하나로 모인다', () => {
+test('ID: 두 탭이 동시에 만들면 다음 전송부터 저장소에 남은 하나로 모인다', () => {
   const local = memoryStore()
-  // 탭 1이 A를 쓰는 사이 탭 2가 B를 써서 덮는다(나중에 쓴 값이 남는다)
+  // 탭 1이 A를 쓴 뒤 탭 2가 B를 써서 덮는다(나중에 쓴 값이 남는다). 실제 브라우저에서는 다른 탭의 저장이 늦게 보여
+  // 탭 1의 첫 전송은 A일 수 있다 — 여기서는 다시 읽는 시점에 이미 보인 경우를 흉내 낸다
   const racing = {
     ...local,
     setItem: (k: string, v: string) => { local.setItem(k, v); local.setItem(k, B) },

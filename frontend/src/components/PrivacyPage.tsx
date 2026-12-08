@@ -1,5 +1,5 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from 'react'
-import { loadStatsOff, saveStatsOff } from '../utils/beacon.ts'
+import { gpcOn, loadStatsOff, saveStatsOff } from '../utils/beacon.ts'
 
 /** 문의처. 푸터와 처리방침이 같은 값을 쓴다 */
 export const CONTACT_EMAIL = 'chanyong0257@gmail.com'
@@ -89,6 +89,7 @@ function StatsSwitch() {
         켜면 위 기록과 방문자 번호를 보내지 않고 저장된 번호를 지웁니다. 브라우저의 추적 거부 신호(GPC)도 따릅니다. 사이트 데이터를
         지우면 이 설정도 지워집니다.
       </p>
+      {gpcOn() && <p className={`mt-1 ${note}`}>이 브라우저는 추적 거부 신호를 보내고 있어 지금도 보내지 않습니다.</p>}
       {failed && <p role="alert" className={`mt-1 ${note}`}>이 브라우저는 사이트 데이터 저장을 막아 설정을 저장하지 못했습니다.</p>}
     </div>
   )
@@ -276,8 +277,8 @@ export function PrivacyPage() {
         <Section id="changes">
           <p className={p}>이 처리방침은 {EFFECTIVE_DATE}부터 적용됩니다. 내용이 바뀌면 이 페이지에 시행일과 함께 알립니다.</p>
           <p className={`mt-2 ${note}`}>
-            2026년 12월 7일 판과 달라진 점: 방문자 번호를 브라우저에 저장해 보내고 35일 동안 보관합니다(1·2·5항). 처음 방문 뒤 지난 기간은 더
-            모으지 않습니다.
+            2026년 12월 7일 판과 달라진 점: 방문자 번호를 브라우저에 저장해 보내고 35일 동안 보관합니다(1·2·5항). Cloudflare의 보안 쿠키를
+            적었고 처음 방문 뒤 지난 기간은 더 모으지 않습니다.
           </p>
         </Section>
       </article>

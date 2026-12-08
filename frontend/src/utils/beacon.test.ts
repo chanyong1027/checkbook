@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ErrorFilter, NO_STATS_KEY, SEND_VISITOR_ID, actParams, beaconUrl, dropFirstDay, hasSavedLibraries, isOutKind, outParamsOf, outgoing,
-  rejectionMessage, setStatsOff, statsOff, visitParams,
+  rejectionMessage, sendActivity, setStatsOff, statsOff, visitParams,
 } from './beacon.ts'
 import { VISITOR_ID_KEY } from './visitorId.ts'
 
@@ -204,4 +204,51 @@ test('되돌리기 상수: 끄면 ID 없이 보내고 저장된 ID를 지운다'
   const local = memoryStore({ [VISITOR_ID_KEY]: ID })
   assert.deepEqual(outgoing(actParams('search'), local, { ...on, sendId: false }), { t: 'act', k: 'search' })
   assert.equal(local.map.has(VISITOR_ID_KEY), false)
+})
+
+test('ID를 만드는 사이 다른 탭에서 통계를 끄면 보내지 않고 만든 ID도 남기지 않는다', () => {
+  const local = memoryStore()
+  const racing = {
+    ...local,
+    setItem: (k: string, v: string) => { local.setItem(k, v); if (k === VISITOR_ID_KEY) local.setItem(NO_STATS_KEY, '1') },
+  }
+  assert.equal(outgoing(actParams('search'), racing, on), null)
+  assert.equal(local.map.has(VISITOR_ID_KEY), false)
+})
+
+test('보내는 길: sendActivity가 저장소·GPC를 실제로 읽고 보낸다', () => {
+  const g = globalThis as Record<string, unknown>
+  const savedWindow = g.window
+  const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const local = memoryStore()
+  const sent: string[] = []
+  let gpc = false
+  g.window = { localStorage: local }
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { sendBeacon: (url: string) => { sent.push(url); return true }, get globalPrivacyControl() { return gpc } },
+  })
+  try {
+    sendActivity('search')
+    assert.equal(sent.length, 1)
+    const q = new URL(sent[0], 'https://checkbook.site').searchParams
+    assert.equal(sent[0].split('?')[0], '/ev')
+    assert.deepEqual([...q.keys()], ['t', 'k', 'id'])
+    assert.equal(q.get('id'), local.map.get(VISITOR_ID_KEY))
+    assert.match(q.get('id') ?? '', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+
+    gpc = true
+    sendActivity('detail')
+    assert.equal(sent.length, 1) // GPC면 보내지 않는다
+    assert.equal(local.map.has(VISITOR_ID_KEY), false)
+
+    gpc = false
+    local.setItem(NO_STATS_KEY, '1')
+    sendActivity('detail')
+    assert.equal(sent.length, 1) // 통계 끔이면 보내지 않는다
+  } finally {
+    g.window = savedWindow
+    if (savedNavigator) Object.defineProperty(globalThis, 'navigator', savedNavigator)
+    else delete g.navigator
+  }
 })

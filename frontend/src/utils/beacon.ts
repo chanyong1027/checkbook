@@ -1,6 +1,6 @@
 /**
  * 사용 신호(비컨). 브라우저가 `/ev?…`로 짧은 POST를 보내면 Nginx가 앱에 넘기지 않고 204로 답하고 접근 로그에 그 줄만 남긴다
- * (서버 저장소 없음 — 접근 로그 14일, IP를 날짜별 해시로 바꾼 사본으로 보존. 설계 notes/todo/2026-11-29-실사용-관측-빈틈.md "4번").
+ * (앱 저장소 없음 — 접근 로그 14일, IP·ID를 날짜별 해시로 바꾼 사본, 하루 보고서의 활성 ID 파일 35일. 설계 notes/todo/2026-11-29-실사용-관측-빈틈.md "4번").
  * 싣는 것은 아래 네 가지뿐이다. 실패하거나 막혀도(광고 차단기) 화면 동작은 바뀌지 않는다.
  *   t=visit  탭당 한 번. lib=내 도서관 설정이 있는지
  *   t=act    검색 첫 쪽 실행, 상세 열기. k=search|detail(검색어·ISBN은 싣지 않는다)
@@ -120,6 +120,11 @@ export function outgoing(params: Record<string, string>, local: KeyValueStore | 
     return params
   }
   const id = visitorId(local, opts.newId)
+  // ID를 만드는 사이 다른 탭에서 통계를 껐으면 방금 만든 ID를 남기지 않는다
+  if (statsOff(local)) {
+    forgetVisitorId(local)
+    return null
+  }
   return id ? { ...params, id } : params
 }
 
@@ -127,7 +132,8 @@ export function actParams(k: ActKind): Record<string, string> {
   return { t: 'act', k }
 }
 
-function gpcOn(): boolean {
+/** 브라우저의 Global Privacy Control 신호. 처리방침이 안내에 쓴다 */
+export function gpcOn(): boolean {
   try {
     return (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl === true
   } catch {
