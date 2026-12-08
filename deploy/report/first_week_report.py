@@ -9,6 +9,7 @@ DB external_call_budget(공급자 하루 사용량), 액추에이터(앱이 뜬 
 드문 사건은 로그 줄 수와 DB 값으로 센다 — Grafana의 increase()는 처음 생긴 카운터의 첫 값을 놓친다.
 원천마다 살아 있는지 먼저 보고, 죽었으면 값 대신 '수집 안 됨'과 이유를 찍는다(0과 구분).
 IP는 개수만 출력하고 원문은 출력·저장하지 않는다. 결정: notes/decisions/2026-11-13-첫주지표-결정카드.md(로컬 문서)
+--slack-webhook-file을 주면 다 찍은 뒤 같은 글을 Slack으로 보낸다(서버 cron이 매일 00:20). Slack에는 IP·검색어가 가지 않는다.
 표준 라이브러리만 쓴다(서버 python3 그대로).
 """
 import argparse
@@ -17,11 +18,14 @@ import dataclasses
 import datetime as dt
 import glob
 import gzip
+import json
 import math
 import os
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.parse
 import urllib.request
 
 try:
@@ -40,6 +44,10 @@ SECTIONS = ("PUBLIC_LIBRARY", "USED_BOOK", "NEW_BOOK", "SUBSCRIPTION")  # Search
 HEALTH_PATH = "/api/health"  # 외부 헬스 체크(UptimeRobot). 사용량에서 빼고 '로그가 살아 있나'에만 쓴다
 DETAIL_PATH = "/api/search"  # 책 한 권 상세(네 칸)
 SEARCH_PATH = "/api/books/search"  # 키워드 검색 목록
+BEACON_PATH = "/ev"  # 화면 사용 신호. Nginx가 204로 답하고 로그에만 남긴다(frontend/src/utils/beacon.ts)
+# 응답 시간을 볼 경로(Nginx rt=, 200만). 도서관 배치는 좌표 경로라 로그에 쿼리가 없다
+LATENCY_PATHS = {DETAIL_PATH: "상세", SEARCH_PATH: "검색", "/api/public-libraries/availability/batch": "도서관 배치",
+                 "/api/elibraries/search": "전자도서관"}
 
 
 def day_window(day):
@@ -55,6 +63,39 @@ def _in(ts, start, end):
 # ---------- Nginx 접근 로그 ----------
 
 ACCESS_RE = re.compile(r'^(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] "(?P<method>[A-Z]+) (?P<target>\S+)[^"]*" (?P<status>\d{3}) ')
+# deploy/nginx/checkbook.conf가 combined 뒤에 붙이는 응답 시간. 줄 끝에서만 찾는다(사용자 에이전트 안의 rt=에 속지 않게)
+RT_RE = re.compile(r'" rt=(?P<rt>\d+(?:\.\d+)?) urt=[^"]*?(?: lo=\S+)?$')
+
+OTHER = "그 밖"
+# beacon.ts의 VisitBucket·OUT_KINDS. 이 밖의 값은 OTHER로 묶는다(로그에 아무 글자나 남을 수 있어 그대로 찍지 않는다)
+VISIT_BUCKETS = {"new": "새 브라우저", "0d": "같은 날", "1d": "1일", "7d": "7일 안", "30d": "30일 안", "old": "그 뒤", "na": "모름"}
+OUT_KINDS = {"lib_site": "도서관 사이트", "lib_home": "도서관 홈", "map": "지도", "route": "길찾기", "elib": "전자도서관",
+             "millie": "밀리", "sub": "구독 링크", "yes24": "YES24", "aladin": "알라딘", "offstore": "오프라인 서점"}
+
+
+@dataclasses.dataclass
+class BeaconSummary:
+    visits: int = 0  # t=visit — 탭당 한 번
+    buckets: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # r= 구간
+    with_lib: int = 0  # lib=1 — 내 도서관 설정이 있음
+    outs: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # t=out의 k=
+    outs_from_summary: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # 그중 from=sum
+    errors: int = 0  # t=err
+
+    def add(self, query):
+        q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
+        if q.get("t") == "visit":
+            self.visits += 1
+            self.buckets[q["r"] if q.get("r") in VISIT_BUCKETS else OTHER] += 1
+            if q.get("lib") == "1":
+                self.with_lib += 1
+        elif q.get("t") == "out":
+            kind = q["k"] if q.get("k") in OUT_KINDS else OTHER
+            self.outs[kind] += 1
+            if q.get("from") == "sum":
+                self.outs_from_summary[kind] += 1
+        elif q.get("t") == "err":
+            self.errors += 1
 
 
 @dataclasses.dataclass
@@ -70,6 +111,10 @@ class AccessSummary:
     hourly: list  # KST 0~23시 /api/ 요청 수(헬스 체크 제외)
     peak_hour: tuple  # (시, 건) 또는 None
     status_429: int
+    status_5xx: int = 0
+    search_first_page: int = 0  # 검색창 첫 쪽(page=1&size=10) 2xx — 앱 로그 검색 줄이 살아 있는지 맞춰 보는 데만 쓴다
+    latency: dict = dataclasses.field(default_factory=dict)  # LATENCY_PATHS 이름 → rt 초 목록(200만, 정렬)
+    beacon: BeaconSummary = dataclasses.field(default_factory=BeaconSummary)
 
 
 def percentile(sorted_values, q):
@@ -81,7 +126,8 @@ def summarize_access(lines, start, end):
     seen_any = False
     ips, hourly = set(), [0] * 24
     per_ip = collections.Counter()
-    api_total = detail = search = status_429 = not_ok = 0
+    api_total = detail = search = status_429 = status_5xx = not_ok = first_page = 0
+    latency, beacon = collections.defaultdict(list), BeaconSummary()
     for line in lines:
         m = ACCESS_RE.match(line)
         if not m:
@@ -93,7 +139,11 @@ def summarize_access(lines, start, end):
         if not _in(ts, start, end):
             continue
         seen_any = True
-        path = m["target"].split("?", 1)[0]
+        path, _, query = m["target"].partition("?")
+        if path == BEACON_PATH:
+            if m["method"] == "POST" and m["status"] == "204":  # 429(Nginx가 막음)는 세지 않는다
+                beacon.add(query)
+            continue
         if path == HEALTH_PATH or not path.startswith("/api/"):
             continue
         api_total += 1
@@ -101,6 +151,10 @@ def summarize_access(lines, start, end):
         hourly[ts.astimezone(KST).hour] += 1
         if m["status"] == "429":
             status_429 += 1
+        elif m["status"].startswith("5"):
+            status_5xx += 1
+        if m["status"] == "200" and path in LATENCY_PATHS and (t := RT_RE.search(line)):
+            latency[LATENCY_PATHS[path]].append(float(t["rt"]))
         if not m["status"].startswith("2"):
             not_ok += 1  # 거절된 요청이 '1인당 조회 수' 가정 교체 값을 부풀리지 않게
             continue
@@ -109,6 +163,7 @@ def summarize_access(lines, start, end):
             per_ip[m["ip"]] += 1
         elif path == SEARCH_PATH:
             search += 1
+            first_page += _is_search_box(urllib.parse.parse_qs(query))
     dist = None
     if per_ip:
         counts = sorted(per_ip.values())
@@ -118,7 +173,13 @@ def summarize_access(lines, start, end):
         hour = max(range(24), key=lambda h: hourly[h])
         peak = (hour, hourly[hour])
     return AccessSummary(seen_any, api_total, detail, search, len(ips), len(per_ip), dist, not_ok, hourly, peak,
-                         status_429)
+                         status_429, status_5xx, first_page, {k: sorted(v) for k, v in latency.items()}, beacon)
+
+
+def _is_search_box(q):
+    """검색창 첫 쪽(BookSearchStep, PAGE_SIZE 10). 상세 화면의 ISBN 조회는 size=1, 더 보기는 page 2부터.
+    빠진 값은 BookSearchController 기본값(page 1, size 10)으로 본다 — 앱 로그에는 그 값으로 남는다"""
+    return q.get("page", ["1"]) == ["1"] and q.get("size", ["10"]) == ["10"]
 
 
 # ---------- Nginx 오류 로그(요청 제한 거절) ----------
@@ -162,8 +223,14 @@ def summarize_nginx_limits(lines, start, end, server_tz):
 # IP마다 하루 첫 거절만 남는다(ClientDailyLimitInterceptor firstRejects). client는 IPv4 끝자리를 가린 값(a.b.c.x)이라
 # 같은 /24는 한 대역으로 합쳐진다. 거절 횟수는 액추에이터 ratelimit_client_rejected_total(앱이 뜬 뒤 합계)
 CLIENT_LIMIT_RE = re.compile(r"사용자 하루 요청 한도\(\d+\) 초과: client=(\S+?),")
-BLOCKED_RE = re.compile(r": (\S+) 하루 예산 차단선 도달")
-WARNED_RE = re.compile(r": (\S+) 오늘 호출 \d+회 — 하루 한도 \d+의 80% 도달")
+# 공급자 이름은 ExternalProvider.tag()로 정해져 있다. \S+로 잡으면 같은 문구가 든 검색어(실패 로그의 query=)가
+# 보고서·Slack에 그대로 찍힌다 — 허용 목록 값만 잡는다
+PROVIDER_TAGS = r"(yes24|datanaru|millie|kakao|elibrary)"
+BLOCKED_RE = re.compile(r": " + PROVIDER_TAGS + r" 하루 예산 차단선 도달 — ")
+WARNED_RE = re.compile(r": " + PROVIDER_TAGS + r" 오늘 호출 \d+회 — 하루 한도 \d+의 80% 도달")
+# BookSearchService. 검색어에 쉼표가 있을 수 있어 뒤에서부터 맞춘다(.*가 욕심껏 먹고 마지막 ', page='에서 멈춘다)
+BOOK_SEARCH_RE = re.compile(r"책 후보 검색: query=(?P<q>.*), "
+                            r"page=(?P<page>\d+), size=(?P<size>\d+), total=(?P<total>\d+)\s*$")
 
 
 @dataclasses.dataclass
@@ -178,6 +245,9 @@ class AppSummary:
     budget_blocked: list
     budget_warned: list
     section_failed: dict
+    search_box: int = 0  # 검색창 첫 쪽 검색(page=1, size=10)
+    search_zero: int = 0  # 그중 결과 0건
+    zero_queries: list = dataclasses.field(default_factory=list)  # 0건 검색어 — 사용자 입력이라 --zero-queries일 때만 찍는다
 
 
 FAILED_ITEM_RE = re.compile(r"(?:\[|, )(" + "|".join(SECTIONS) + r"):[A-Z_]+\(")
@@ -193,10 +263,16 @@ def failed_sections(line):
 def summarize_app_log(lines):
     """journalctl이 창으로 자른 줄을 받는다. 매일 도는 스케줄이 로그를 남기므로 하루 0줄은 수집 문제로 본다"""
     searches = millie_failed = millie_zero = client_rejected = 0
-    clients, blocked, warned = set(), [], []
+    clients, blocked, warned, zero_queries = set(), [], [], []
     sections = collections.Counter()
+    search_box = 0
     for line in lines:
-        if "통합 검색: code=" in line:
+        if m := BOOK_SEARCH_RE.search(line):
+            if _is_search_box({"page": [m["page"]], "size": [m["size"]]}):
+                search_box += 1
+                if m["total"] == "0":
+                    zero_queries.append(m["q"])
+        elif "통합 검색: code=" in line:
             searches += 1
         elif "밀리 매칭 실패:" in line:
             millie_failed += 1
@@ -212,7 +288,7 @@ def summarize_app_log(lines):
         elif m := WARNED_RE.search(line):
             warned.append(m[1])
     return AppSummary(bool(lines), len(lines), searches, millie_failed, millie_zero, client_rejected, len(clients),
-                      blocked, warned, dict(sections))
+                      blocked, warned, dict(sections), search_box, len(zero_queries), zero_queries)
 
 
 # ---------- 액추에이터(앱이 뜬 뒤 합계) ----------
@@ -281,7 +357,9 @@ def summarize_metrics(by_slot):
                 wait_max = max(wait_max, value)
             elif name == "yes24_rate_limited_total" and value:
                 rate_limited[f'{labels.get("by")}/{labels.get("kind")}'] += _int(value)
-            elif name == "search_section_total" and value:
+            # 상세 화면은 좌표 없이 불러 도서관 칸이 상세마다 NO_LOCATION으로 SKIPPED된다(설계대로). 섞이면 진짜 새 값이 묻힌다
+            elif (name == "search_section_total" and value
+                  and (labels.get("section"), labels.get("reason")) != ("PUBLIC_LIBRARY", "NO_LOCATION")):
                 per = section.setdefault(labels.get("section"), collections.Counter())
                 per[labels.get("status")] += _int(value)
             elif name == "library_batch_items_total":
@@ -501,6 +579,65 @@ def _peak(acc):
     return f"{hour}시 {count}건 ×{count / (acc.api_total / 24):.1f}"
 
 
+WEEKDAYS = "월화수목금토일"
+
+
+def _search_box(rep):
+    """앱 로그의 검색창 (검색, 0건). 접근 로그에는 첫 쪽 검색이 있는데 앱 로그에 한 줄도 없으면 None(모름) —
+    로그 문구가 바뀌면 0으로 보일 텐데, 그것을 '검색 0'으로 숨기지 않는다"""
+    app = rep.app
+    if app.search_box == 0 and _ok(rep, "Nginx 접근 로그") and rep.access.search_first_page:
+        return None
+    return app.search_box, app.search_zero
+
+
+def _budget_max(rep):
+    """공급자별 그날 사용량 ÷ 차단선 중 가장 큰 값. 차단선(액추에이터)이나 DB가 없으면 None"""
+    if not (_ok(rep, "DB") and _ok(rep, "액추에이터") and rep.metrics.block_limits):
+        return None
+    rate = max((rep.budget.providers.get(p, 0) / limit for p, limit in rep.metrics.block_limits.items() if limit),
+               default=None)
+    if rate is None:
+        return None
+    return f"예산 최대 {rate * 100:.1f}%" + (" 미확정" if rep.budget.note.startswith("미확정") else "")
+
+
+def summary_line(rep):
+    """보고서 맨 위 한 줄(Slack 알림 미리보기에 보이는 줄). 수집 문제가 있으면 ⚠️와 원천 이름을 맨 앞에 두고,
+    그 원천에서 나오는 값은 뺀다(0으로 보이지 않게)"""
+    problems = []
+    if rep.missing:
+        problems.append(f"{MISSING}: {', '.join(rep.missing)}")
+    if partial := [n for n in rep.partial if n not in rep.missing]:
+        problems.append(f"일부만: {', '.join(partial)}")
+    parts = list(problems)
+    a_ok, app_ok = _ok(rep, "Nginx 접근 로그"), _ok(rep, "앱 로그")
+    if a_ok:
+        parts.append(f"상세 {rep.access.detail}")
+    if app_ok:
+        box = _search_box(rep)
+        parts.append("검색 모름" if box is None else f"검색 {box[0]}(0건 {box[1]})")
+    if a_ok:
+        parts.append(f"새 브라우저 {rep.access.beacon.buckets['new']}")
+        if detail := rep.access.latency.get("상세"):
+            parts.append(f"상세 p95 {percentile(detail, 0.95):.2f}초")
+        parts.append(f"5xx {rep.access.status_5xx}")
+    if app_ok:
+        parts.append(f"섹션 실패 {sum(rep.app.section_failed.values())}")
+    if budget := _budget_max(rep):
+        parts.append(budget)
+    mark = "⚠️" if problems else "✅"
+    return f"{mark} {rep.day:%m-%d}({WEEKDAYS[rep.day.weekday()]}) " + " · ".join(parts)
+
+
+def latency_cell(values):
+    """정렬된 응답 시간(초) → 'n=… p50 … p95 … p99 …'. 100건이 안 되면 p99는 사실상 최댓값이라 '참고'를 붙인다"""
+    if not values:
+        return "n=0"
+    cell = " ".join(f"p{round(q * 100)} {percentile(values, q):.2f}" for q in (0.5, 0.95, 0.99))
+    return f"n={len(values)} {cell}" + ("(참고)" if len(values) < 100 else "")
+
+
 ROW_HEADER = ("날짜(KST)", "상세 조회", "검색", "고유 IP", "1인 상세(평균/중앙/90%/최대)", "피크(시·건·계수)",
               "YES24 예산", "정보나루 예산", "우리 한도 거절 IP(대역)", "Nginx 거절(IP)", "밀리 실패/0건", "섹션 실패", "수집 안 됨")
 
@@ -526,9 +663,12 @@ def markdown_row(rep):
     return "| " + " | ".join(cells) + " |"
 
 
-def render(rep):
+def render(rep, show_zero_queries=False):
+    """서버 파일과 Slack이 같은 글을 쓴다(첫 줄 요약 + 빈 줄 + 본문). show_zero_queries는 손으로 돌릴 때만 — 0건 검색어는
+    사용자 입력이라 지우지 않는 보고서 파일과 Slack에 남기지 않는다(해시 사본에는 이미 있다)"""
     start, end = day_window(rep.day)
-    out = [f"CheckBook 첫 주 지표 — {rep.day.isoformat()} (KST 00:00~24:00, UTC {start:%m-%d %H:%M}~{end:%m-%d %H:%M})", ""]
+    out = [summary_line(rep), "",
+           f"CheckBook 하루 지표 — {rep.day.isoformat()} (KST 00:00~24:00, UTC {start:%m-%d %H:%M}~{end:%m-%d %H:%M})", ""]
     out.append("[원천]")
     for name in SOURCES:
         if not _ok(rep, name):
@@ -542,14 +682,54 @@ def render(rep):
     out.append("[얼마나 썼나] Nginx 접근 로그, 헬스 체크 제외, 사람·봇 구분 없음")
     if _ok(rep, "Nginx 접근 로그"):
         a = rep.access
-        out.append(f"  /api/ 요청 {a.api_total}(2xx 아님 {a.not_ok}, 그중 429 {a.status_429}), 고유 IP {a.unique_ips}")
-        out.append(f"  상세 조회 {a.detail}, 검색 {a.search} (2xx만)")
+        out.append(f"  /api/ 요청 {a.api_total}(2xx 아님 {a.not_ok}, 그중 429 {a.status_429}·5xx {a.status_5xx}), "
+                   f"고유 IP {a.unique_ips}")
+        out.append(f"  상세 조회 {a.detail}, 검색 {a.search} (2xx만, 검색은 모든 쪽 + 상세 화면의 ISBN 조회)")
         if a.detail_per_ip:
             out.append(f"  상세를 본 IP {a.detail_ips}곳, IP당 상세 조회 평균 {a.detail_per_ip[0]} / 중앙 {a.detail_per_ip[1]}"
                        f" / 90% {a.detail_per_ip[2]} / 최대 {a.detail_per_ip[3]}")
         if a.peak_hour:
             out.append(f"  시간대(KST) 가장 많은 때 {_peak(a)} (계수 = 그 시간 ÷ 시간 평균)")
             out.append("  " + " ".join(f"{h:02d}:{c}" for h, c in enumerate(a.hourly)))
+    else:
+        out.append(f"  {MISSING}")
+    out.append("")
+
+    out.append("[방문] 비컨 /ev — 광고 차단기·인앱 브라우저는 빠져 하한")
+    if _ok(rep, "Nginx 접근 로그"):
+        b = rep.access.beacon
+        buckets = ", ".join(f"{VISIT_BUCKETS.get(k, OTHER)} {b.buckets[k]}"
+                            for k in (*VISIT_BUCKETS, OTHER) if b.buckets[k])
+        out.append(f"  탭 열림 {b.visits}" + (f": {buckets}" if buckets else "") + f" / 내 도서관 설정 있음 {b.with_lib}")
+        outs = ", ".join(f"{OUT_KINDS.get(k, OTHER)} {n}"
+                         + (f"(요약 칸 {b.outs_from_summary[k]})" if b.outs_from_summary[k] else "")
+                         for k, n in b.outs.most_common())
+        out.append(f"  바깥 클릭 {sum(b.outs.values())}" + (f": {outs}" if outs else ""))
+        out.append(f"  화면 오류 {b.errors}")
+    else:
+        out.append(f"  {MISSING}")
+    out.append("")
+
+    out.append("[검색창] 앱 로그 '책 후보 검색', 첫 쪽만(상세 화면의 ISBN 조회 제외)")
+    if _ok(rep, "앱 로그"):
+        box = _search_box(rep)
+        if box is None:
+            out.append(f"  모름 — 접근 로그에는 첫 쪽 검색 {rep.access.search_first_page}건이 있는데 앱 로그에 "
+                       "'책 후보 검색' 줄이 없음(BookSearchService 로그 문구가 바뀌었는지 확인)")
+        else:
+            n, zero = box
+            out.append(f"  검색 {n}, 0건 {zero}" + (f" ({zero / n * 100:.1f}%)" if n else "")
+                       + ("" if show_zero_queries else " — 검색어는 --zero-queries로 화면에서만"))
+            if show_zero_queries:
+                out.append("  0건 검색어: " + (", ".join(rep.app.zero_queries) or "없음"))
+    else:
+        out.append(f"  {MISSING}")
+    out.append("")
+
+    out.append("[응답 시간] Nginx rt(요청 전체), 200만, 초. n<100이면 p99는 최댓값에 가까워 '참고'")
+    if _ok(rep, "Nginx 접근 로그"):
+        for name in LATENCY_PATHS.values():
+            out.append(f"  {name} {latency_cell(rep.access.latency.get(name, []))}")
     else:
         out.append(f"  {MISSING}")
     out.append("")
@@ -592,6 +772,8 @@ def render(rep):
     else:
         out.append(f"  {MISSING}")
     out.append("")
+    out.append("[손으로] Slack 두 채널에서 그날 울린 알림이 있었는지 본다")
+    out.append("")
 
     out.append("[앱이 뜬 뒤 합계] 액추에이터 — 하루 값이 아님, 배포하면 0부터")
     if _ok(rep, "액추에이터"):
@@ -611,12 +793,82 @@ def render(rep):
     else:
         out.append(f"  {MISSING}")
     out.append("")
-    out.append("[손으로] Slack 두 채널에서 그날 울린 알림이 있었는지 본다")
-    out.append("")
     out.append("[재가동 기록에 붙일 한 행]")
     out.append("| " + " | ".join(ROW_HEADER) + " |")
     out.append(markdown_row(rep))
     return "\n".join(out)
+
+
+# ---------- Slack ----------
+
+SLACK_PREFIX = "https://hooks.slack.com/"  # 이 밖의 주소로는 보고서를 보내지 않는다
+SLACK_MAX_BODY = 3500  # Slack은 text를 4,000자 안으로 권한다. 너무 길면 버리고도 200을 준 사례가 있어 미리 자른다
+SLACK_TIMEOUT = 10
+
+
+class WebhookFileError(Exception):
+    """웹훅 파일이 쓸 수 없는 상태. 문구에 파일 내용(주소 = 비밀)을 넣지 않는다"""
+
+
+def read_webhook(path):
+    with open(path, encoding="utf-8") as f:
+        st = os.fstat(f.fileno())  # 연 파일 그대로 본다(검사와 읽기 사이에 바꿔치기되지 않게)
+        if st.st_uid != os.geteuid():
+            # 서버에서는 root가 돌린다. 다른 사용자 소유면 그 사용자가 주소를 바꿔 보고서를 다른 곳으로 보낼 수 있다
+            raise WebhookFileError("웹훅 파일 소유자가 실행하는 사용자(서버에서는 root)가 아님 — 보내지 않음(chown)")
+        if st.st_mode & 0o077:
+            raise WebhookFileError(f"웹훅 파일 권한이 {st.st_mode & 0o777:o} — 다른 사용자가 읽을 수 있어 보내지 않음(chmod 600)")
+        url = f.read().strip()
+    if not url.startswith(SLACK_PREFIX) or any(c.isspace() for c in url):
+        raise WebhookFileError(f"웹훅 파일 내용이 {SLACK_PREFIX}로 시작하는 주소 한 줄이 아님 — 보내지 않음")
+    return url
+
+
+def _slack_escape(text):
+    """Slack은 text의 & < >를 제어 문자로 읽는다(<…>는 링크·멘션). 그 셋만 바꾸라는 것이 Slack 문서의 규칙이다"""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def slack_text(summary, body):
+    """요약 한 줄 + 보고서 본문을 코드 블록으로(줄 맞춤이 그대로 보이게)"""
+    if len(body) > SLACK_MAX_BODY:
+        body = body[:SLACK_MAX_BODY].rstrip() + "\n… (잘림 — 전체는 서버 파일)"
+    return f"{_slack_escape(summary)}\n```\n{_slack_escape(body)}\n```"
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """3xx를 따라가지 않는다. urllib은 POST의 301·302·303을 본문 없는 GET으로 따라가, 그곳이 200이면 Slack에 글이
+    안 올라갔는데도 성공으로 보인다. 따라가지 않으면 HTTPError(HTTP 3xx) 실패로 남는다"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_SLACK_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def send_slack(webhook_file, summary, body):
+    """보낸다. 실패하면 이유 한 줄, 성공하면 None. 예외 문구(str(e))는 그대로 쓰지 않는다 — urllib 오류에 주소가 섞일 수 있다.
+    다시 시도하지 않는다(하루 한 번이고, 실패는 cron 로그에 남아 손으로 다시 돌리면 된다)"""
+    try:
+        url = read_webhook(webhook_file)
+    except WebhookFileError as e:
+        return str(e)
+    except OSError as e:
+        return f"웹훅 파일을 못 읽음({type(e).__name__})"
+    data = json.dumps({"text": slack_text(summary, body)}).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/json"})
+    try:
+        with _SLACK_OPENER.open(req, timeout=SLACK_TIMEOUT) as resp:
+            resp.read()
+        return None
+    except urllib.error.HTTPError as e:
+        detail = e.read(64).decode("ascii", "replace").strip()  # Slack은 no_service·invalid_payload 같은 짧은 코드를 준다
+        return f"HTTP {e.code}" + (f" {detail}" if re.fullmatch(r"[a-z_]{1,50}", detail) else "")
+    except urllib.error.URLError as e:
+        return f"연결 실패({type(e.reason).__name__})"
+    except Exception as e:  # 시간 초과·연결 끊김 등
+        return f"연결 실패({type(e).__name__})"
 
 
 # ---------- 실제 서버 원천 ----------
@@ -712,11 +964,25 @@ def main(argv=None):
     p.add_argument("--env-file", default=os.environ.get("CHECKBOOK_ENV_FILE", "/opt/checkbook/.env"))
     p.add_argument("--deploy-dir", default=CURRENT_DEPLOY_DIR if os.path.isdir(CURRENT_DEPLOY_DIR) else LOCAL_DEPLOY_DIR,
                    help="DB에 붙을 compose 파일이 있는 폴더(기본: 서비스 중인 릴리스)")
+    p.add_argument("--slack-webhook-file", help="Slack Incoming Webhook 주소 한 줄이 든 파일(root 600). 보고서를 다 찍은 뒤 보낸다")
+    p.add_argument("--zero-queries", action="store_true",
+                   help="0건 검색어를 화면에 찍는다(사용자 입력이라 cron·Slack에는 쓰지 않는다)")
     args = p.parse_args(argv)
     day = args.date or (dt.datetime.now(KST).date() - dt.timedelta(days=1))
     rep = build_report(day, ServerSources(args.nginx_log_dir, args.env_file, args.deploy_dir))
-    print(render(rep))
-    return 1 if rep.missing or rep.partial else 0
+    # 파일(감싸개가 stdout을 받는다)을 먼저 다 쓴다 — 전송이 어떻게 끝나든 보고서는 남는다
+    print(render(rep, show_zero_queries=args.zero_queries), flush=True)
+    code = 1 if rep.missing or rep.partial else 0
+    if args.slack_webhook_file:
+        summary, _, body = render(rep).partition("\n\n")
+        try:
+            error = send_slack(args.slack_webhook_file, summary, body)
+        except Exception as e:  # 파일 글자가 깨짐(UnicodeDecodeError) 등 — 문구(str(e))는 찍지 않는다
+            error = f"보내지 못함({type(e).__name__})"
+        if error:
+            print(f"Slack 전송 실패: {error}", file=sys.stderr, flush=True)
+            return code or 2  # 1 = 수집 문제(README), 2 = 수집은 됐고 전송만 실패
+    return code
 
 
 if __name__ == "__main__":
