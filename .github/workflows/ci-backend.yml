@@ -69,6 +69,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: ./gradlew postgresTest --no-daemon
 
+      # (12-09) 옛 통합 검색 구조의 재현 시험을 지워 지금은 0개다 — 0개 검사(build.gradle)로 실패한다. 배치 구조로 다시 만들 때까지
       - name: 동시성 재현 테스트 (수동 실행 시에만)
         if: github.event_name == 'workflow_dispatch'
         run: ./gradlew diagnosisTest --no-daemon
