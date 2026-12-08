@@ -2,12 +2,19 @@
 
 서버의 실제 원천(Nginx 로그·journald·DB·액추에이터) 대신 합성 데이터를 넣는다. 공급자 응답 원문은 쓰지 않는다.
 """
+import contextlib
+import dataclasses
 import datetime as dt
 import gzip
+import http.server
+import io
+import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import first_week_report as r  # noqa: E402
@@ -16,9 +23,10 @@ DAY = dt.date(2026, 11, 15)
 START, END = r.day_window(DAY)  # KST 11-15 00:00 ~ 11-16 00:00 = UTC 11-14 15:00 ~ 11-15 15:00
 
 
-def access(ip, utc, path, status=200):
-    """Nginx combined 형식 한 줄. 서버 시간대는 UTC로 가정한다"""
-    return (f'{ip} - - [{utc:%d/%b/%Y:%H:%M:%S} +0000] "GET {path} HTTP/1.1" {status} 12 "-" "Mozilla/5.0"')
+def access(ip, utc, path, status=200, method="GET", rt=None, ua="Mozilla/5.0"):
+    """Nginx combined 형식 한 줄(rt를 주면 checkbook_main처럼 rt=·urt=를 붙인다). 서버 시간대는 UTC로 가정한다"""
+    line = f'{ip} - - [{utc:%d/%b/%Y:%H:%M:%S} +0000] "{method} {path} HTTP/1.1" {status} 12 "-" "{ua}"'
+    return line if rt is None else f"{line} rt={rt} urt={rt}"
 
 
 def utc(h, m=0, day=15):
@@ -64,7 +72,7 @@ class AccessLogTest(unittest.TestCase):
                 ("203.0.113.3", utc(3, 1), "/api/off-stores", " rt=0.000 urt=- lo=-")]
         plain = r.summarize_access([access(ip, t, p) for ip, t, p, _ in rows], START, END)
         timed = r.summarize_access([access(ip, t, p) + extra for ip, t, p, extra in rows], START, END)
-        self.assertEqual(timed, plain)
+        self.assertEqual(dataclasses.replace(timed, latency=plain.latency), plain)  # 응답 시간만 더 생긴다
         self.assertEqual((timed.detail, timed.search, timed.api_total, timed.unique_ips), (1, 1, 4, 3))
 
     def test_거절_응답은_상세와_IP별_분포에서_뺀다(self):
@@ -95,6 +103,48 @@ class AccessLogTest(unittest.TestCase):
     def test_창_안에_줄이_하나도_없으면_수집_안_됨(self):
         s = r.summarize_access([access("198.51.100.9", utc(5, day=13), "/api/health")], START, END)
         self.assertFalse(s.alive)
+
+    def test_비컨은_종류별로_세고_API_합계에는_넣지_않는다(self):
+        ev = lambda q, status=204: access("203.0.113.5", utc(1), f"/ev?{q}", status=status, method="POST")  # noqa: E731
+        lines = [
+            ev("t=visit&r=new&lib=0"), ev("t=visit&r=new&lib=0"), ev("t=visit&r=1d&lib=1"),
+            ev("t=visit&r=zz&lib=1"),  # 알려진 구간이 아니면 '그 밖'
+            ev("t=out&k=yes24&from=sum"), ev("t=out&k=yes24"), ev("t=out&k=lib_site"),
+            ev("t=out&k=%3Cscript%3E"),  # 알려진 종류가 아니면 글자를 그대로 찍지 않는다
+            ev("t=err&m=TypeError&at=index.js:1:2"),
+            ev("t=visit&r=new&lib=0", status=429),  # Nginx가 막은 신호는 세지 않는다
+            access("203.0.113.5", utc(1), "/api/search?code=1"),
+        ]
+        s = r.summarize_access(lines, START, END)
+        b = s.beacon
+        self.assertEqual((b.visits, b.with_lib, b.errors), (4, 2, 1))
+        self.assertEqual(b.buckets, {"new": 2, "1d": 1, r.OTHER: 1})
+        self.assertEqual(b.outs, {"yes24": 2, "lib_site": 1, r.OTHER: 1})
+        self.assertEqual(b.outs_from_summary, {"yes24": 1})
+        self.assertEqual((s.api_total, s.unique_ips), (1, 1))
+
+    def test_응답_시간은_경로별로_200만_모은다(self):
+        lines = [
+            access("203.0.113.1", utc(1), "/api/search?code=1", rt="0.800"),
+            access("203.0.113.1", utc(1), "/api/search?code=2", rt="1.200"),
+            access("203.0.113.1", utc(1), "/api/search?code=3", status=500, rt="9.000"),  # 실패는 뺀다
+            access("203.0.113.1", utc(1), "/api/search?code=4"),  # rt가 없는 옛 형식 줄은 뺀다
+            # 사용자 에이전트에 rt=가 있어도 줄 끝의 값을 쓴다
+            access("203.0.113.1", utc(1), "/api/books/search?q=a&page=1&size=10", rt="0.190", ua="x rt=7.0 y"),
+            access("203.0.113.1", utc(1), "/api/public-libraries/availability/batch", rt="0.440") + " lo=gps",
+            access("203.0.113.1", utc(1), "/api/elibraries/search?isbn=1", rt="0.870"),
+            access("203.0.113.1", utc(1), "/api/featured", rt="0.010"),  # 네 경로 밖은 모으지 않는다
+        ]
+        s = r.summarize_access(lines, START, END)
+        self.assertEqual(s.latency, {"상세": [0.8, 1.2], "검색": [0.19], "도서관 배치": [0.44], "전자도서관": [0.87]})
+        self.assertEqual(s.status_5xx, 1)
+
+    def test_검색창_첫_쪽만_따로_센다(self):
+        lines = [access("203.0.113.1", utc(1), "/api/books/search?q=a&page=1&size=10"),
+                 access("203.0.113.1", utc(1), "/api/books/search?q=a&page=2&size=10"),
+                 access("203.0.113.1", utc(1), "/api/books/search?q=9791141691370&page=1&size=1")]  # 상세 화면의 ISBN 조회
+        s = r.summarize_access(lines, START, END)
+        self.assertEqual((s.search, s.search_first_page), (3, 1))
 
     def test_깨진_줄은_건너뛴다(self):
         lines = ['203.0.113.1 - - [15/Nov/2026:01:00:00 +0000] "\\x16\\x03\\x01" 400 0 "-" "-"', "garbage"]
@@ -165,6 +215,18 @@ class AppLogTest(unittest.TestCase):
         self.assertEqual(s.budget_warned, ["datanaru"])
         self.assertEqual(s.section_failed, {"NEW_BOOK": 2, "SUBSCRIPTION": 1, "USED_BOOK": 1, "PUBLIC_LIBRARY": 1})
 
+    def test_검색창_첫_쪽_검색과_0건을_센다(self):
+        p = "2026-11-15T01:00:00.000Z  INFO 1 --- [checkbook] [exec-1] c.c.s.s.BookSearchService : "
+        lines = [p + "책 후보 검색: query=돈키호체, page=1, size=10, total=0",
+                 # 검색어에 ', page=' 같은 글자가 있어도 뒤에서부터 읽는다
+                 p + "책 후보 검색: query=a, page=9, size=3, b, page=1, size=10, total=0",
+                 p + "책 후보 검색: query=해리포터, page=1, size=10, total=212",
+                 p + "책 후보 검색: query=해리포터, page=2, size=10, total=212",
+                 p + "책 후보 검색: query=9791141691370, page=1, size=1, total=0"]
+        s = r.summarize_app_log(lines)
+        self.assertEqual((s.search_box, s.search_zero), (3, 2))
+        self.assertEqual(s.zero_queries, ["돈키호체", "a, page=9, size=3, b"])
+
     def test_앱_로그가_0줄이면_수집_안_됨(self):
         # 매일 도는 스케줄(인기 도서 갱신)이 로그를 남기므로 하루 0줄은 수집 문제로 본다
         self.assertFalse(r.summarize_app_log([]).alive)
@@ -211,6 +273,12 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(m.block_limits, {"yes24": 19000, "datanaru": 28500})
         self.assertEqual(m.budget_rejected, {"yes24": 1})
         self.assertEqual(m.sync_failures, 0)
+
+    def test_좌표_없는_도서관_칸_SKIPPED는_뺀다(self):
+        # 상세 화면은 좌표 없이 불러 상세마다 찍힌다(설계대로) — 섞이면 진짜 새 SKIPPED가 묻힌다
+        prom = PROM + 'search_section_total{reason="NO_LOCATION",section="PUBLIC_LIBRARY",status="SKIPPED"} 61.0\n'
+        m = r.summarize_metrics({"blue": r.parse_prometheus(prom)})
+        self.assertEqual(m.section["PUBLIC_LIBRARY"], {"SKIPPED": 5})
 
     def test_bookExist는_base_url_경로가_붙어도_센다(self):
         m = r.summarize_metrics({"blue": r.parse_prometheus(PROM)})
@@ -334,8 +402,10 @@ class ReadLogsTest(unittest.TestCase):
 class FakeSources:
     """원천 하나씩 죽여 볼 수 있는 가짜"""
 
-    def __init__(self, budget_last=None, prom=PROM, partial_files=(), sync_events=(), **dead):
+    def __init__(self, budget_last=None, prom=PROM, partial_files=(), sync_events=(), access_extra=(), app_extra=(),
+                 **dead):
         self.dead = dead
+        self.access_extra, self.app_extra = list(access_extra), list(app_extra)
         self.sync_events = list(sync_events)
         self.partial_files = list(partial_files)
         self.budget_last = END.timestamp() + 30 if budget_last is None else budget_last
@@ -352,7 +422,7 @@ class FakeSources:
     def access_list(self):
         return [access("203.0.113.1", utc(1), "/api/search?code=1"),
                 access("203.0.113.1", utc(2), "/api/search?code=2"),
-                access("198.51.100.9", utc(3), "/api/health")]
+                access("198.51.100.9", utc(3), "/api/health"), *self.access_extra]
 
     def error_lines(self, start):
         self._check("error")
@@ -363,7 +433,8 @@ class FakeSources:
 
     def app_lines(self, start, end):
         self._check("app")
-        return ["2026-11-15T01:00:00.000Z  INFO 1 --- [checkbook] [x] c : 통합 검색: code=1, standard=true"]
+        return ["2026-11-15T01:00:00.000Z  INFO 1 --- [checkbook] [x] c : 통합 검색: code=1, standard=true",
+                *self.app_extra]
 
     def budget(self, day):
         self._check("db")
@@ -495,6 +566,192 @@ class ReportTest(unittest.TestCase):
         out = r.render(rep) + r.markdown_row(rep)
         self.assertNotIn("203.0.113.1", out)
         self.assertNotIn("198.51.100.9", out)
+
+
+SEARCH_LOG = ("2026-11-15T01:00:00.000Z  INFO 1 --- [checkbook] [x] BookSearchService : "
+              "책 후보 검색: query={q}, page=1, size=10, total={t}")
+
+
+def busy_day(**kw):
+    """맞다의 기준 1을 볼 하루: 상세 2(아래 FakeSources) + 검색창 2(0건 1) + 비컨 + 응답 시간 + 5xx 하나"""
+    return FakeSources(
+        access_extra=[access("203.0.113.1", utc(2, 10), "/api/search?code=3", rt="1.130"),
+                      access("203.0.113.1", utc(2, 11), "/api/search?code=4", status=502, rt="0.010"),
+                      access("203.0.113.1", utc(2, 12), "/api/books/search?q=x&page=1&size=10"),
+                      access("203.0.113.1", utc(2, 13), "/api/books/search?q=y&page=1&size=10"),
+                      access("203.0.113.1", utc(2, 14), "/ev?t=visit&r=new&lib=0", status=204, method="POST")],
+        app_extra=[SEARCH_LOG.format(q="돈키호체", t=0), SEARCH_LOG.format(q="해리포터", t=212)], **kw)
+
+
+class SummaryLineTest(unittest.TestCase):
+
+    def test_원천이_모두_정상이면_한_줄에_그날_상태가_다_있다(self):
+        line = r.summary_line(r.build_report(DAY, busy_day()))
+        self.assertTrue(line.startswith("✅ 11-15(일) "), line)  # 2026-11-15는 일요일
+        for part in ("상세 3", "검색 2(0건 1)", "새 브라우저 1", "상세 p95 1.13초", "5xx 1", "섹션 실패 0", "예산 최대 5.0%"):
+            self.assertIn(part, line)
+
+    def test_수집이_안_된_원천이_있으면_경고와_이름이_맨_앞에_온다(self):
+        line = r.summary_line(r.build_report(DAY, busy_day(db=True)))
+        self.assertTrue(line.startswith("⚠️ 11-15(일) 수집 안 됨: DB · "), line)
+        self.assertNotIn("예산 최대", line)
+        self.assertIn("상세 3", line)  # 다른 원천 값은 그대로
+
+    def test_일부만_읽은_원천도_경고한다(self):
+        line = r.summary_line(r.build_report(DAY, busy_day(partial_files=["access.log.1(PermissionError)"])))
+        self.assertTrue(line.startswith("⚠️ 11-15(일) 일부만: Nginx 접근 로그 · "), line)
+
+    def test_예산이_미확정이면_요약에도_붙는다(self):
+        line = r.summary_line(r.build_report(DAY, busy_day(actuator=True)))
+        self.assertIn("수집 안 됨: 액추에이터", line)
+        self.assertNotIn("예산 최대", line)  # 차단선(액추에이터)을 몰라 비율을 못 낸다
+        prom = PROM.replace("external_budget_sync_failures_total 0.0", "external_budget_sync_failures_total 2.0")
+        self.assertIn("예산 최대 5.0% 미확정", r.summary_line(r.build_report(DAY, busy_day(prom=prom))))
+
+    def test_검색_로그가_없는데_접근_로그에_첫_쪽_검색이_있으면_0이_아니라_모름(self):
+        # 앱 로그 문구가 바뀌면 검색이 0으로 보인다 — 숨기지 않는다
+        src = busy_day()
+        src.app_extra = []
+        rep = r.build_report(DAY, src)
+        self.assertIn("검색 모름", r.summary_line(rep))
+        self.assertIn("'책 후보 검색' 줄이 없음", r.render(rep))
+
+
+class RenderTest(unittest.TestCase):
+
+    def test_새_절이_나오고_앱이_뜬_뒤_합계는_재가동_기록_행_바로_위에_있다(self):
+        text = r.render(r.build_report(DAY, busy_day()))
+        self.assertEqual(text.splitlines()[0], r.summary_line(r.build_report(DAY, busy_day())))
+        for head in ("[방문]", "[검색창]", "[응답 시간]"):
+            self.assertIn(head, text)
+        self.assertIn("하한", text.split("[방문]")[1].splitlines()[0])
+        self.assertIn("검색 2, 0건 1 (50.0%)", text)
+        order = [text.index(h) for h in ("[결과 품질]", "[앱이 뜬 뒤 합계]", "[재가동 기록에 붙일 한 행]")]
+        self.assertEqual(order, sorted(order))
+
+    def test_응답_시간_줄은_표본이_작으면_p99를_참고로_적는다(self):
+        self.assertEqual(r.latency_cell([0.1, 0.2, 0.3]), "n=3 p50 0.20 p95 0.30 p99 0.30(참고)")
+        self.assertEqual(r.latency_cell([i / 100 for i in range(1, 101)]), "n=100 p50 0.50 p95 0.95 p99 0.99")
+        self.assertEqual(r.latency_cell([]), "n=0")
+
+    def test_0건_검색어는_따로_요청할_때만_찍는다(self):
+        rep = r.build_report(DAY, busy_day())
+        self.assertNotIn("돈키호체", r.render(rep))
+        self.assertIn("돈키호체", r.render(rep, show_zero_queries=True))
+
+
+class _Hook(http.server.BaseHTTPRequestHandler):
+    status = 200
+    received = []
+
+    def do_POST(self):
+        type(self).received.append(self.rfile.read(int(self.headers["Content-Length"])))
+        self.send_response(self.status)
+        self.end_headers()
+        self.wfile.write(b"no_service" if self.status >= 400 else b"ok")
+
+    def log_message(self, *args):
+        pass
+
+
+class SlackTest(unittest.TestCase):
+
+    def setUp(self):
+        _Hook.status, _Hook.received = 200, []
+        self.server = http.server.HTTPServer(("127.0.0.1", 0), _Hook)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        # 비밀처럼 다룰 값: 출력·예외 어디에도 나오면 안 된다
+        self.url = f"http://127.0.0.1:{self.server.server_port}/services/T000/B000/SECRETxyz"
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.hook_file = self.write_hook(self.url)
+        prefix = mock.patch.object(r, "SLACK_PREFIX", "http://127.0.0.1:")
+        prefix.start()
+        self.addCleanup(prefix.stop)
+
+    def write_hook(self, content, mode=0o600):
+        path = os.path.join(self.dir.name, "hook")
+        with open(path, "w") as f:
+            f.write(content + "\n")
+        os.chmod(path, mode)
+        return path
+
+    def run_main(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(r, "ServerSources", lambda *a: busy_day()), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = r.main(["--date", DAY.isoformat(), "--slack-webhook-file", self.hook_file, *extra])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_요약_줄과_보고서를_한_메시지로_보낸다(self):
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(len(_Hook.received), 1)
+        text = json.loads(_Hook.received[0])["text"]
+        summary, body = out.split("\n\n", 1)
+        self.assertEqual(text, f"{summary}\n```\n{body.rstrip()}\n```")
+        self.assertNotIn(self.url, out + err)
+
+    def test_Slack에는_검색어도_IP도_가지_않는다(self):
+        self.run_main("--zero-queries")
+        text = json.loads(_Hook.received[0])["text"]
+        self.assertNotIn("돈키호체", text)
+        self.assertNotIn("203.0.113.1", text)
+
+    def test_전송이_실패해도_보고서는_먼저_다_찍히고_종료_코드_2와_이유가_남는다(self):
+        _Hook.status = 500
+        code, out, err = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertIn("[재가동 기록에 붙일 한 행]", out)  # 파일(감싸개의 stdout)은 그대로
+        self.assertIn("Slack 전송 실패: HTTP 500 no_service", err)
+        self.assertNotIn(self.url, out + err)
+        self.assertNotIn("SECRETxyz", out + err)
+
+    def test_수집_문제가_있으면_전송_실패보다_종료_코드_1이_먼저다(self):
+        _Hook.status = 404
+        with mock.patch.object(r, "ServerSources", lambda *a: busy_day(db=True)), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = r.main(["--date", DAY.isoformat(), "--slack-webhook-file", self.hook_file])
+        self.assertEqual(code, 1)
+        self.assertIn("Slack 전송 실패", err.getvalue())
+
+    def test_연결이_안_돼도_주소는_찍지_않는다(self):
+        self.server.shutdown()
+        self.server.server_close()
+        code, out, err = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertIn("Slack 전송 실패: 연결 실패", err)
+        self.assertNotIn("SECRETxyz", out + err)
+
+    def test_다른_사용자가_읽을_수_있는_파일이면_보내지_않는다(self):
+        self.hook_file = self.write_hook(self.url, mode=0o644)
+        code, out, err = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertEqual(_Hook.received, [])
+        self.assertIn("600", err)
+        self.assertNotIn("SECRETxyz", out + err)
+
+    def test_Slack_주소가_아니면_보내지_않고_내용도_찍지_않는다(self):
+        self.hook_file = self.write_hook("https://example.com/SECRETxyz")
+        code, out, err = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertEqual(_Hook.received, [])
+        self.assertNotIn("SECRETxyz", out + err)
+
+    def test_파일이_없어도_보고서는_나오고_종료_코드_2(self):
+        self.hook_file = os.path.join(self.dir.name, "none")
+        code, out, err = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertIn("[원천]", out)
+        self.assertIn("Slack 전송 실패", err)
+
+    def test_긴_보고서는_잘렸다고_적고_보낸다(self):
+        text = r.slack_text("✅ 요약", "가" * (r.SLACK_MAX_BODY + 100))
+        self.assertLess(len(text), r.SLACK_MAX_BODY + 100)
+        self.assertIn("잘림 — 전체는 서버 파일", text)
+        self.assertTrue(text.endswith("```"))
 
 
 if __name__ == "__main__":

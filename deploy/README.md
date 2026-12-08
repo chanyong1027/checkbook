@@ -251,13 +251,23 @@ python3 deploy/grafana/apply-alerts.py --yes    # 반영 + 확인. --yes가 없�
 - Explore에서 ERROR 로그 질의가 No data면 대개 그 시간에 앱 로그가 없어서다(트래픽이 없으면 앱이 거의 찍지 않는다). `sum by (level) (count_over_time({job="checkbook/journal"}[1h]))`를 24시간 범위로 보면 라벨·전송이 살아 있는지 알 수 있다.
 
 ## 첫 주 지표 (`report/first_week_report.py`)
-공개 첫 주에 매일 한 번 서버에서 돌려 하루(KST) 사용량·예산·제한·밀리 매칭을 한 번에 본다. 읽기만 한다(DB는 읽기 전용 트랜잭션으로만 붙는다). 표준 라이브러리만 쓰므로 설치할 것은 없다.
+하루(KST) 사용량·방문·검색 0건·응답 시간·예산·제한·밀리 매칭을 한 번에 본다. 공개 첫 주에 만들었고 지금은 서버 cron이 매일 돌려 Slack `#checkbook-info`로 보낸다. 읽기만 한다(DB는 읽기 전용 트랜잭션으로만 붙는다). 표준 라이브러리만 쓰므로 설치할 것은 없다.
 
 ```bash
 sudo git -C /opt/checkbook/app pull --ff-only                                   # 처음 한 번, 또는 스크립트가 바뀌었을 때
 sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py               # 어제(KST)
 sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py --date 2026-11-15
+sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py --zero-queries  # 0건 검색어까지 화면에(파일·Slack에는 남기지 않는다)
 ```
+
+- 매일 실행: 감싸개 `/usr/local/sbin/checkbook-daily-report`(저장소 밖, root 755)를 cron `/etc/cron.d/checkbook-daily-report`가 00:20 KST에 부른다. 감싸개는 어제치를 `--slack-webhook-file /etc/checkbook/report-slack-webhook`로 돌려 stdout을 `/var/backups/checkbook-reports/report-<날짜>.txt`에 쓴다. stderr는 파일로 보내지 않는다. 그래야 cron 파이프(`systemd-cat -t checkbook-report`)를 거쳐 저널에 남는다. 실행 기록은 `journalctl -t checkbook-report`로 본다.
+- Slack: 맨 위 요약 한 줄과 보고서 전체(코드 블록)를 메시지 하나로 보낸다. 서버 파일과 같은 글이다. 보고서를 다 찍은 **뒤에** 보내므로 전송이 실패해도 파일은 남는다. 실패하면 stderr에 `Slack 전송 실패: <이유>`를 남긴다(웹훅 주소는 찍지 않는다). 다시 시도는 없다. 본문이 3,500자를 넘으면 자르고 "전체는 서버 파일"이라고 붙인다.
+- 웹훅은 보고서 전용 Incoming Webhook을 따로 만들어 쓴다(Grafana 연락처와 따로 끊을 수 있게). 파일은 root 600이고 `https://hooks.slack.com/`로 시작하는 한 줄이어야 한다. 그룹·다른 사용자가 읽을 수 있으면 보내지 않는다.
+- 종료 코드: 0 정상, 1 수집 문제(아래), 2 수집은 됐고 Slack 전송만 실패. 둘 다면 1이다.
+- 맨 위 요약 줄: 원천이 모두 정상이면 ✅, `수집 안 됨`·`일부만`이 있으면 ⚠️와 원천 이름을 앞에 둔다. 그 원천에서 나오는 값은 요약에서 뺀다(0으로 보이지 않게). "예산 최대"는 공급자별 그날 사용량 ÷ 차단선 중 큰 값이다.
+- [방문]: 비컨(`POST /ev`, 204만)에서 탭 열림(`t=visit`의 처음 온 뒤 구간·내 도서관 설정), 바깥 클릭(`t=out` 종류, 요약 칸), 화면 오류(`t=err`) 수를 센다. 광고 차단기·인앱 브라우저는 빠지므로 하한이다. 모르는 값은 그대로 찍지 않고 "그 밖"으로 묶는다.
+- [검색창]: 앱 로그 `책 후보 검색: … page=1, size=10, total=N` 줄로 검색창 첫 쪽 검색과 0건을 센다. 접근 로그의 "검색"(모든 쪽 + 상세 화면의 ISBN 조회)과 분모가 다르다. 접근 로그에는 첫 쪽 검색이 있는데 앱 로그에 이 줄이 없으면 0이 아니라 "모름"으로 찍는다(로그 문구가 바뀐 경우).
+- [응답 시간]: Nginx `rt=`(요청 전체 초), 200만, 상세·검색·도서관 배치·전자도서관. 백분위는 nearest-rank(실제 요청 하나의 값)다. 100건 미만이면 p99는 최댓값에 가까워 "(참고)"를 붙인다.
 
 - 원천: Nginx `access.log*`·`error.log*`(회전된 `.1`·`.gz`까지), journald 앱 컨테이너 로그, DB `external_call_budget`(서비스 중인 릴리스 `/opt/checkbook/current/deploy`의 compose로 붙는다), 두 칸의 `/actuator/prometheus`. `sudo`가 필요한 이유는 docker·journald·Nginx 로그 읽기다.
 - 건수는 로그 줄 수와 DB 값으로 센다. Grafana의 `increase()`는 처음 생긴 카운터의 첫 값을 0으로 계산해, 하루 1~2건인 사건이 사라질 수 있다. 액추에이터 값은 "앱이 뜬 뒤 합계"라 따로 표시한다(배포하면 0부터).
@@ -269,7 +279,7 @@ sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py --date 2026-1
   - 자정 뒤 DB 기록이 없는데 앱이 오늘 쓴 양(`external_budget_used`)이 있을 때. 오늘 쓴 양이 0이면 아침에 기록이 없는 것이 정상이라 붙이지 않는다(`updated_at`은 사용량을 쓸 때만 오르고, 새벽 예약 호출은 월·목에만 있다).
 - 회전된 로그 파일 중 창의 줄이 있었을 수 있는 파일(마지막 수정이 그날 0시 뒤)을 못 읽으면 그 원천을 `일부만`으로 표시하고 종료 코드 1로 끝난다(값이 실제보다 적을 수 있다).
 - 상세 조회·검색·IP별 분포는 2xx 응답만 센다(429·스캐너 4xx가 1인당 조회 수를 부풀리지 않게). 우리 하루 한도 거절은 IP당 하루 첫 거절만 로그에 남아 "거절된 IP 수"로 보이고, 횟수는 액추에이터 합계로 따로 보인다.
-- IP는 개수와 분포만 찍고 원문은 출력·저장하지 않는다.
+- IP는 개수와 분포만 찍고 원문은 출력·저장하지 않는다. 검색어도 파일·Slack에는 쓰지 않는다(IP를 해시로 바꾼 접근 로그 사본에는 남는다).
 - 출력 끝의 표 한 행을 재가동 기록에 붙인다. 정보나루 적중률은 `1 - bookExist 호출 ÷ 배치 응답 기관 수`(앱이 뜬 뒤 합계)로 낸 근사다.
 
 ## 요청 제한 dry run
