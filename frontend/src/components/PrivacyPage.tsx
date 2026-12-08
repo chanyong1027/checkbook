@@ -67,6 +67,7 @@ const cell = 'px-3 py-2.5 align-top text-left max-sm:block max-sm:px-0 max-sm:py
 function StatsSwitch() {
   const [off, setOff] = useState(loadStatsOff)
   const [failed, setFailed] = useState(false)
+  const gpc = gpcOn()
   return (
     <div className="mt-3 rounded-xl border border-ink-100 px-4 py-3.5">
       <label className="flex min-h-11 cursor-pointer items-center gap-3 text-body font-semibold text-ink-900">
@@ -80,16 +81,16 @@ function StatsSwitch() {
             setFailed(!saved)
             if (saved) setOff(next)
           }}
-          aria-describedby="stats-switch-note"
+          aria-describedby={gpc ? 'stats-switch-note stats-switch-gpc' : 'stats-switch-note'}
           className="h-5 w-5 accent-primary"
         />
         사용 통계 보내지 않기
       </label>
       <p id="stats-switch-note" className={`mt-1 ${note}`}>
-        켜면 위 기록과 방문자 번호를 보내지 않고 저장된 번호를 지웁니다. 브라우저의 추적 거부 신호(GPC)도 따릅니다. 사이트 데이터를
-        지우면 이 설정도 지워집니다.
+        켜면 위 기록과 방문자 번호를 보내지 않고 이 브라우저에 저장된 번호를 지웁니다. 브라우저의 추적 거부 신호(GPC)도 따릅니다.
+        사이트 데이터를 지우거나 오래 방문하지 않으면 브라우저가 이 설정을 지울 수 있습니다.
       </p>
-      {gpcOn() && <p className={`mt-1 ${note}`}>이 브라우저는 추적 거부 신호를 보내고 있어 지금도 보내지 않습니다.</p>}
+      {gpc && <p id="stats-switch-gpc" className={`mt-1 ${note}`}>이 브라우저는 추적 거부 신호를 보내고 있어 지금도 보내지 않습니다.</p>}
       {failed && <p role="alert" className={`mt-1 ${note}`}>이 브라우저는 사이트 데이터 저장을 막아 설정을 저장하지 못했습니다.</p>}
     </div>
   )
@@ -224,7 +225,7 @@ export function PrivacyPage() {
           </p>
           <p className={`mt-2 ${p}`}>
             서비스 개선을 위해 누른 바깥 링크의 종류(도서관 사이트, 서점 등), 내 도서관 설정이 있는지 여부, 화면 오류 내용을 접속 기록으로
-            남깁니다. 방문자 수를 세기 위해 무작위 방문자 번호를 이 기기의 브라우저에 저장하고 이 기록과 함께 보냅니다.
+            남깁니다. 방문자 수를 세기 위해 무작위 방문자 번호를 이 기기의 브라우저에 저장하고 화면 오류를 뺀 기록과 함께 보냅니다.
           </p>
           <StatsSwitch />
           <p className={`mt-3 ${note}`}>접속 보안을 위해 Cloudflare가 자동화된 접근(봇)을 가려내는 쿠키를 둘 수 있습니다.</p>

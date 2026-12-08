@@ -120,7 +120,8 @@ export function outgoing(params: Record<string, string>, local: KeyValueStore | 
     return params
   }
   const id = visitorId(local, opts.newId)
-  // ID를 만드는 사이 다른 탭에서 통계를 껐으면 방금 만든 ID를 남기지 않는다
+  // ID를 만드는 사이 다른 탭에서 끈 것이 이미 보이면 방금 만든 ID를 남기지 않는다(다른 탭의 저장은 늦게 보여 틈을 줄일 뿐이다.
+  // 남은 ID는 다음 전송의 첫 검사에서 지워진다)
   if (statsOff(local)) {
     forgetVisitorId(local)
     return null
