@@ -257,12 +257,16 @@ python3 deploy/grafana/apply-alerts.py --yes    # 반영 + 확인. --yes가 없�
 sudo git -C /opt/checkbook/app pull --ff-only                                   # 처음 한 번, 또는 스크립트가 바뀌었을 때
 sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py               # 어제(KST)
 sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py --date 2026-11-15
-sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py --zero-queries  # 0건 검색어까지 화면에(파일·Slack에는 남기지 않는다)
+sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py --zero-queries  # 0건 검색어까지 화면에만(Slack에는 안 감)
 ```
 
+- `--zero-queries`는 검색어(사용자 입력)를 stdout에 찍는다. 출력을 파일로 돌리거나 `tee`에 넘기면 검색어가 그 파일에 남으니 화면으로만 본다. cron 감싸개에는 붙이지 않는다.
 - 매일 실행: 감싸개 `/usr/local/sbin/checkbook-daily-report`(저장소 밖, root 755)를 cron `/etc/cron.d/checkbook-daily-report`가 00:20 KST에 부른다. 감싸개는 어제치를 `--slack-webhook-file /etc/checkbook/report-slack-webhook`로 돌려 stdout을 `/var/backups/checkbook-reports/report-<날짜>.txt`에 쓴다. stderr는 파일로 보내지 않는다. 그래야 cron 파이프(`systemd-cat -t checkbook-report`)를 거쳐 저널에 남는다. 실행 기록은 `journalctl -t checkbook-report`로 본다.
+  - 감싸개는 저장소 밖이라 이 PR(#119)이 머지돼도 저절로 바뀌지 않는다. 바꾸기 전에는 Slack으로 오지 않고 파일만 남는다(옛 감싸개는 `2>&1`로 stderr도 파일에 쓴다).
+  - 바꾸는 순서: 보고서 전용 Incoming Webhook을 만들어 `/etc/checkbook/report-slack-webhook`(root 소유 600, 폴더 700)에 넣는다 → `git pull` → 감싸개의 보고서 줄에 옵션을 더하고 `2>&1`을 뺀다 → 감싸개를 손으로 한 번 돌린다.
+  - 확인: `#checkbook-info`에 메시지가 오고 `journalctl -t checkbook-report`에 `exit=0`이 남는다. `exit=2`면 바로 위 줄에 `Slack 전송 실패: <이유>`가 있다.
 - Slack: 맨 위 요약 한 줄과 보고서 전체(코드 블록)를 메시지 하나로 보낸다. 서버 파일과 같은 글이다. 보고서를 다 찍은 **뒤에** 보내므로 전송이 실패해도 파일은 남는다. 실패하면 stderr에 `Slack 전송 실패: <이유>`를 남긴다(웹훅 주소는 찍지 않는다). 다시 시도는 없다. 본문이 3,500자를 넘으면 자르고 "전체는 서버 파일"이라고 붙인다.
-- 웹훅은 보고서 전용 Incoming Webhook을 따로 만들어 쓴다(Grafana 연락처와 따로 끊을 수 있게). 파일은 root 600이고 `https://hooks.slack.com/`로 시작하는 한 줄이어야 한다. 그룹·다른 사용자가 읽을 수 있으면 보내지 않는다.
+- 웹훅은 보고서 전용 Incoming Webhook을 따로 만들어 쓴다(Grafana 연락처와 따로 끊을 수 있게). 파일은 실행하는 사용자(root) 소유 600이고 `https://hooks.slack.com/`로 시작하는 한 줄이어야 한다. 소유자가 다르거나 그룹·다른 사용자가 읽을 수 있으면 보내지 않는다. 3xx 응답은 따라가지 않고 실패로 남긴다.
 - 종료 코드: 0 정상, 1 수집 문제(아래), 2 수집은 됐고 Slack 전송만 실패. 둘 다면 1이다.
 - 맨 위 요약 줄: 원천이 모두 정상이면 ✅, `수집 안 됨`·`일부만`이 있으면 ⚠️와 원천 이름을 앞에 둔다. `수집 안 됨` 원천에서 나오는 값은 요약에서 뺀다(0으로 보이지 않게). `일부만`이면 값은 내지만 실제보다 적을 수 있다. "예산 최대"는 공급자별 그날 사용량 ÷ 차단선 중 큰 값이다.
 - [방문]: 비컨(`POST /ev`, 204만)에서 탭 열림(`t=visit`의 처음 온 뒤 구간·내 도서관 설정), 바깥 클릭(`t=out` 종류, 요약 칸), 화면 오류(`t=err`) 수를 센다. 광고 차단기·인앱 브라우저는 빠지므로 하한이다. 모르는 값은 그대로 찍지 않고 "그 밖"으로 묶는다.

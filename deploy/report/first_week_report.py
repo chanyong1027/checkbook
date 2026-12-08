@@ -177,8 +177,9 @@ def summarize_access(lines, start, end):
 
 
 def _is_search_box(q):
-    """검색창 첫 쪽(BookSearchStep, PAGE_SIZE 10). 상세 화면의 ISBN 조회는 size=1, 더 보기는 page 2부터"""
-    return q.get("page") == ["1"] and q.get("size") == ["10"]
+    """검색창 첫 쪽(BookSearchStep, PAGE_SIZE 10). 상세 화면의 ISBN 조회는 size=1, 더 보기는 page 2부터.
+    빠진 값은 BookSearchController 기본값(page 1, size 10)으로 본다 — 앱 로그에는 그 값으로 남는다"""
+    return q.get("page", ["1"]) == ["1"] and q.get("size", ["10"]) == ["10"]
 
 
 # ---------- Nginx 오류 로그(요청 제한 거절) ----------
@@ -810,10 +811,13 @@ class WebhookFileError(Exception):
 
 
 def read_webhook(path):
-    mode = os.stat(path).st_mode
-    if mode & 0o077:
-        raise WebhookFileError(f"웹훅 파일 권한이 {mode & 0o777:o} — 다른 사용자가 읽을 수 있어 보내지 않음(chmod 600)")
     with open(path, encoding="utf-8") as f:
+        st = os.fstat(f.fileno())  # 연 파일 그대로 본다(검사와 읽기 사이에 바꿔치기되지 않게)
+        if st.st_uid != os.geteuid():
+            # 서버에서는 root가 돌린다. 다른 사용자 소유면 그 사용자가 주소를 바꿔 보고서를 다른 곳으로 보낼 수 있다
+            raise WebhookFileError("웹훅 파일 소유자가 실행하는 사용자(서버에서는 root)가 아님 — 보내지 않음(chown)")
+        if st.st_mode & 0o077:
+            raise WebhookFileError(f"웹훅 파일 권한이 {st.st_mode & 0o777:o} — 다른 사용자가 읽을 수 있어 보내지 않음(chmod 600)")
         url = f.read().strip()
     if not url.startswith(SLACK_PREFIX) or any(c.isspace() for c in url):
         raise WebhookFileError(f"웹훅 파일 내용이 {SLACK_PREFIX}로 시작하는 주소 한 줄이 아님 — 보내지 않음")
@@ -832,6 +836,17 @@ def slack_text(summary, body):
     return f"{_slack_escape(summary)}\n```\n{_slack_escape(body)}\n```"
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """3xx를 따라가지 않는다. urllib은 POST의 301·302·303을 본문 없는 GET으로 따라가, 그곳이 200이면 Slack에 글이
+    안 올라갔는데도 성공으로 보인다. 따라가지 않으면 HTTPError(HTTP 3xx) 실패로 남는다"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_SLACK_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def send_slack(webhook_file, summary, body):
     """보낸다. 실패하면 이유 한 줄, 성공하면 None. 예외 문구(str(e))는 그대로 쓰지 않는다 — urllib 오류에 주소가 섞일 수 있다.
     다시 시도하지 않는다(하루 한 번이고, 실패는 cron 로그에 남아 손으로 다시 돌리면 된다)"""
@@ -844,7 +859,7 @@ def send_slack(webhook_file, summary, body):
     data = json.dumps({"text": slack_text(summary, body)}).encode("utf-8")
     req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=SLACK_TIMEOUT) as resp:
+        with _SLACK_OPENER.open(req, timeout=SLACK_TIMEOUT) as resp:
             resp.read()
         return None
     except urllib.error.HTTPError as e:

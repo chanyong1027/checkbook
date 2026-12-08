@@ -145,9 +145,12 @@ class AccessLogTest(unittest.TestCase):
     def test_검색창_첫_쪽만_따로_센다(self):
         lines = [access("203.0.113.1", utc(1), "/api/books/search?q=a&page=1&size=10"),
                  access("203.0.113.1", utc(1), "/api/books/search?q=a&page=2&size=10"),
-                 access("203.0.113.1", utc(1), "/api/books/search?q=9791141691370&page=1&size=1")]  # 상세 화면의 ISBN 조회
+                 access("203.0.113.1", utc(1), "/api/books/search?q=9791141691370&page=1&size=1"),  # 상세 화면의 ISBN 조회
+                 # 직접 부른 API: 빠진 값은 컨트롤러 기본값(page 1, size 10)이라 앱 로그에는 첫 쪽으로 남는다
+                 access("203.0.113.1", utc(1), "/api/books/search?q=a"),
+                 access("203.0.113.1", utc(1), "/api/books/search?q=a&size=1")]
         s = r.summarize_access(lines, START, END)
-        self.assertEqual((s.search, s.search_first_page), (3, 1))
+        self.assertEqual((s.search, s.search_first_page), (5, 2))
 
     def test_깨진_줄은_건너뛴다(self):
         lines = ['203.0.113.1 - - [15/Nov/2026:01:00:00 +0000] "\\x16\\x03\\x01" 400 0 "-" "-"', "garbage"]
@@ -662,6 +665,7 @@ class RenderTest(unittest.TestCase):
 
 
 class _Hook(http.server.BaseHTTPRequestHandler):
+    """가짜 웹훅. status가 3xx면 Location으로 보내고, 그곳(GET)은 200을 준다 — 따라가면 성공으로 잘못 보인다"""
     status = 200
     received = []
     stdout = None  # 받는 순간 보고서가 이미 다 찍혀 있었나 보려고
@@ -671,8 +675,15 @@ class _Hook(http.server.BaseHTTPRequestHandler):
         type(self).received.append(self.rfile.read(int(self.headers["Content-Length"])))
         type(self).stdout_at_post = type(self).stdout.getvalue() if type(self).stdout else None
         self.send_response(self.status)
+        if 300 <= self.status < 400:
+            self.send_header("Location", "/moved")
         self.end_headers()
         self.wfile.write(b"no_service" if self.status >= 400 else b"ok")
+
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ok")
 
     def log_message(self, *args):
         pass
@@ -777,6 +788,21 @@ class SlackTest(unittest.TestCase):
         self.assertEqual(_Hook.received, [])
         self.assertIn("600", err)
         self.assertNotIn("SECRETxyz", out + err)
+
+    def test_리다이렉트를_따라가_성공으로_보지_않는다(self):
+        _Hook.status = 302
+        code, out, err = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertIn("Slack 전송 실패: HTTP 302", err)
+        self.assertNotIn("SECRETxyz", out + err)
+
+    def test_실행하는_사용자가_소유하지_않은_파일이면_보내지_않는다(self):
+        # 서버에서는 root가 돌린다 — 다른 사용자 소유의 600 파일은 그 사용자가 주소를 바꿔 보고서를 다른 곳으로 보낼 수 있다
+        with mock.patch.object(r.os, "geteuid", return_value=os.stat(self.hook_file).st_uid + 1):
+            code, out, err = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertEqual(_Hook.received, [])
+        self.assertIn("소유자", err)
 
     def test_Slack_주소가_아니면_보내지_않고_내용도_찍지_않는다(self):
         self.hook_file = self.write_hook("https://example.com/SECRETxyz")
