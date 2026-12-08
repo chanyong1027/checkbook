@@ -48,6 +48,7 @@ declare -a PAIRS=(
   "${SRC}/cloudflare-realip.conf|${INCLUDE_DIR}/cloudflare-realip.conf"
   "${SRC}/security-headers.conf|${INCLUDE_DIR}/security-headers.conf"
   "${SRC}/proxy-app.conf|${INCLUDE_DIR}/proxy-app.conf"
+  "${SRC}/beacon-log.conf|${INCLUDE_DIR}/beacon-log.conf"
 )
 
 declare -a CHANGED=()

@@ -1,16 +1,18 @@
 name: CI Deploy Tools
 
-# 서버에서 사람이 돌리는 운영 도구(deploy/report)를 고치는 PR에서 합성 데이터 시험을 돌린다.
+# 서버에서 사람이 돌리는 운영 도구(deploy/report)와 Nginx 설정(deploy/nginx)을 고치는 PR에서 합성 데이터 시험을 돌린다.
 # 서버·DB·외부 서비스에는 닿지 않고 비밀값도 쓰지 않는다. 사용법은 deploy/README.md '첫 주 지표'
 on:
   pull_request:
     paths:
       - 'deploy/report/**'
+      - 'deploy/nginx/**'
       - '.github/workflows/ci-deploy-tools.yml'
   push:
     branches: [main]
     paths:
       - 'deploy/report/**'
+      - 'deploy/nginx/**'
       - '.github/workflows/ci-deploy-tools.yml'
   workflow_dispatch:
 
@@ -37,3 +39,14 @@ jobs:
 
       - name: 첫 주 지표 보고 시험
         run: python3 -m unittest discover -s deploy/report/tests -v
+
+  # 비컨(/ev) 줄에 본 책(ISBN)이 남지 않는지 — 서버와 같은 nginx 1.24 컨테이너에 저장소 설정을 그대로 올린다
+  nginx-beacon-log:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 코드 체크아웃
+        uses: actions/checkout@v4
+
+      - name: 비컨 로그 시험
+        run: bash deploy/nginx/test-beacon-log.sh

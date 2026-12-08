@@ -16,8 +16,10 @@
 | `compose.yaml`, `deploy.sh`, `backup.sh` | `/opt/checkbook/releases/<커밋>/deploy/` | 이미지 라벨 커밋의 것을 래퍼가 꺼내 쓴다 |
 | `STATE_FORMAT_VERSION` | (커밋 안) | 되돌리기 하한선용 호환성 버전(정수) |
 | `nginx/checkbook.conf` | `/etc/nginx/sites-available/checkbook` | 사이트 설정(`apply-nginx.sh`로 손으로 반영) |
-| `nginx/cloudflare-realip.conf`, `security-headers.conf`, `proxy-app.conf` | `/etc/nginx/checkbook/` | 사이트 설정이 include(`apply-nginx.sh`로 손으로 반영) |
+| `nginx/cloudflare-realip.conf`, `security-headers.conf`, `proxy-app.conf`, `beacon-log.conf` | `/etc/nginx/checkbook/` | 사이트 설정이 include(`apply-nginx.sh`로 손으로 반영) |
+| `nginx/test-beacon-log.sh` | (로컬, Docker) | 서버와 같은 nginx 1.24에 위 설정을 올려 비컨(`/ev`) 줄에 본 책(ISBN)이 남지 않는지, 429 줄·오류 로그·`/api/` 줄 형식을 확인한다 |
 | `apply-nginx.sh` | (저장소 `/opt/checkbook/app/deploy/`에서 실행) | 위 Nginx 파일 반영: 비교·백업·검사·되돌리기·reload |
+| `report/noip.py` | `/usr/local/sbin/checkbook-noip` (root 755, **손으로 복사**) | 접근 로그 장기 사본: IP와 비컨의 브라우저 ID를 날짜별 소금 해시로 바꿔 `/var/backups/checkbook-logs/`(700·600, 1GB 상한)에 둔다. cron `/etc/cron.d/checkbook-noip`가 매주 월 05:10 |
 | `alloy/config.alloy` | `/etc/alloy/config.alloy` | 지표·로그 수집 설정(`apply-alloy.sh`로 손으로 반영, 아래 '관측: Grafana Alloy') |
 | `apply-alloy.sh` | (저장소 `/opt/checkbook/app/deploy/`에서 실행) | Alloy 설정 반영: 비밀값 확인·validate·백업·restart·준비 확인·되돌리기 |
 | (deploy.sh가 씀) | `/etc/nginx/checkbook/upstream.conf` | 지금 서비스 중인 칸 |
@@ -251,7 +253,7 @@ python3 deploy/grafana/apply-alerts.py --yes    # 반영 + 확인. --yes가 없�
 - Explore에서 ERROR 로그 질의가 No data면 대개 그 시간에 앱 로그가 없어서다(트래픽이 없으면 앱이 거의 찍지 않는다). `sum by (level) (count_over_time({job="checkbook/journal"}[1h]))`를 24시간 범위로 보면 라벨·전송이 살아 있는지 알 수 있다.
 
 ## 첫 주 지표 (`report/first_week_report.py`)
-하루(KST) 사용량·방문·검색 0건·응답 시간·예산·제한·밀리 매칭을 한 번에 본다. 공개 첫 주에 만들었고 지금은 서버 cron이 매일 돌려 Slack `#checkbook-info`로 보낸다. 읽기만 한다(DB는 읽기 전용 트랜잭션으로만 붙는다). 표준 라이브러리만 쓰므로 설치할 것은 없다.
+하루(KST) 사용량·방문·검색 0건·응답 시간·예산·제한·밀리 매칭을 한 번에 본다. 공개 첫 주에 만들었고 지금은 서버 cron이 매일 돌려 Slack `#checkbook-info`로 보낸다. 읽기만 한다(DB는 읽기 전용 트랜잭션으로만 붙는다). `--id-store`를 줄 때만 그 ID 파일을 쓴다. 표준 라이브러리만 쓰므로 설치할 것은 없다.
 
 ```bash
 sudo git -C /opt/checkbook/app pull --ff-only                                   # 처음 한 번, 또는 스크립트가 바뀌었을 때
@@ -269,7 +271,13 @@ sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py --zero-querie
 - 웹훅은 보고서 전용 Incoming Webhook을 따로 만들어 쓴다(Grafana 연락처와 따로 끊을 수 있게). 파일은 실행하는 사용자(root) 소유 600이고 `https://hooks.slack.com/`로 시작하는 한 줄이어야 한다. 소유자가 다르거나 그룹·다른 사용자가 읽을 수 있으면 보내지 않는다. 3xx 응답은 따라가지 않고 실패로 남긴다.
 - 종료 코드: 0 정상, 1 수집 문제(아래), 2 수집은 됐고 Slack 전송만 실패. 둘 다면 1이다.
 - 맨 위 요약 줄: 원천이 모두 정상이면 ✅, `수집 안 됨`·`일부만`이 있으면 ⚠️와 원천 이름을 앞에 둔다. `수집 안 됨` 원천에서 나오는 값은 요약에서 뺀다(0으로 보이지 않게). `일부만`이면 값은 내지만 실제보다 적을 수 있다. "예산 최대"는 공급자별 그날 사용량 ÷ 차단선 중 큰 값이다.
-- [방문]: 비컨(`POST /ev`, 204만)에서 탭 열림(`t=visit`의 처음 온 뒤 구간·내 도서관 설정), 바깥 클릭(`t=out` 종류, 요약 칸), 화면 오류(`t=err`) 수를 센다. 광고 차단기·인앱 브라우저는 빠지므로 하한이다. 모르는 값은 그대로 찍지 않고 "그 밖"으로 묶는다.
+- [방문]: 비컨(`POST /ev`, 204만)의 브라우저 ID(`id=`, UUID 모양일 때만)로 센다. 방문 = `visit`·`act`·`out`의 고유 ID, DAU = `act`(검색 첫 쪽·상세 열기)의 고유 ID, 상세 → 바깥 이동 = 상세를 연 ID 중 같은 날 `out`이 있는 수. 바깥 클릭(`t=out` 종류, 요약 칸)과 화면 오류(`t=err`, ID 없음)는 건수다. 광고 차단·통계 끔은 빠지고 한 사람의 여러 브라우저는 따로 센다. ID가 없는 줄(ID 전 화면)은 "ID 없는 신호"로만 세고 옛 `r=`는 읽지 않는다. 모르는 값은 그대로 찍지 않고 "그 밖"으로 묶는다. ID 원문은 출력·Slack에 찍지 않는다.
+- ID 파일(`--id-store /var/lib/checkbook-report/active-ids.tsv`, cron 감싸개만 준다): 날마다 `날짜<TAB>#ok<TAB>활성 수` 상태 줄과 `날짜<TAB>활성 ID` 줄을 남겨 MAU(최근 30일)와 "이전 30일에도 이용"을 센다. 상태 줄이 없는 날은 수집 누락이고 `#ok 0`은 활성 0명이다.
+  - 그날 접근 로그를 온전히 읽었을 때만(수집 안 됨·일부만이 아닐 때) 그 날짜를 쓴다. 같은 날짜를 다시 돌리면 그 날짜만 바꿔 쓴다. 파일에 `#ok` 날이 아직 없으면 그날 활성(`act`) ID가 있을 때만 쓴다(화면이 ID를 보내기 전 날을 0명으로 남기지 않게). 그래서 서버 설정을 손으로 확인할 때 보내는 비컨에는 `id=`를 넣지 않는다.
+  - 감싸개에 붙이는 순서: `git pull` → 보고서 줄에 `--id-store /var/lib/checkbook-report/active-ids.tsv`를 더한다 → 손으로 한 번 돌려 [원천]에 `ID 파일: 정상`이 나오는지 본다(화면이 ID를 보내기 전에는 폴더와 빈 `.lock`만 생기고 ID 파일 `.tsv`는 생기지 않는 것이 정상).
+  - 35일 지난 줄은 매번 지운다(처리방침의 "35일 뒤 삭제"). 기준은 실제 날짜(KST 어제)라 `--date`를 잘못 넣어도 기록이 지워지지 않는다. 오늘·미래 날짜로 돌리면 그날은 쓰지 않는다.
+  - 파일은 root 600, 폴더는 없으면 700으로 만든다. 임시 파일(`<경로>.tmp`)에 다 쓴 뒤 바꿔 넣고, 쓰다 남은 임시 파일은 다음 실행이 지운다. cron과 손 실행이 겹치지 않게 `<경로>.lock`을 잠근다. 못 읽거나 못 쓰면 원천 "ID 파일"이 `수집 안 됨`이 된다(종료 코드 1).
+  - `--id-store`를 감싸개에서 빼거나 cron을 멈추면 정리도 멈춘다. 그때는 폴더째 손으로 지우고 확인한다: `sudo rm -rf /var/lib/checkbook-report` → `sudo ls -ld /var/lib/checkbook-report`(없다고 나와야 한다). `sudo rm -f …/active-ids.tsv*`는 쓰지 않는다(`*`를 sudo 전에 일반 사용자 셸이 펼치는데 root 700 폴더를 못 읽어 아무것도 안 지우고 성공으로 끝난다).
 - [검색창]: 앱 로그 `책 후보 검색: … page=1, size=10, total=N` 줄로 검색창 첫 쪽 검색과 0건을 센다. 접근 로그의 "검색"(모든 쪽 + 상세 화면의 ISBN 조회)과 분모가 다르다. 접근 로그에는 첫 쪽 검색이 있는데 앱 로그에 이 줄이 없으면 0이 아니라 "모름"으로 찍는다(로그 문구가 바뀐 경우).
 - [응답 시간]: Nginx `rt=`(요청 전체 초), 200만, 상세·검색·도서관 배치·전자도서관. 백분위는 nearest-rank(실제 요청 하나의 값)다. 100건 미만이면 p99는 최댓값에 가까워 "(참고)"를 붙인다.
 
@@ -289,7 +297,7 @@ sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py --zero-querie
 ## 요청 제한 dry run
 `checkbook.conf`의 `limit_req_dry_run`은 10-18에 `off`로 바꿨다(실제로 막는다). 근거: 사용자가 없을 때는 "실제 사용자가 걸리는지" 관찰할 수 없어 숫자로 판단했다. 사람이 책 한 권을 볼 때는 짧은 시간에 3~4회 요청이라 `/api/` 5r/s(burst 20)에 걸리지 않고, 10-18 access.log 바깥 요청(거의 전부 스캐너)에서도 `/api/`를 IP·초당 5회 넘게 보낸 경우가 0건이었다. 하루 총량과 공급자 예산은 앱 안 요청 제한(`application.yaml`의 `rate-limit`)이 지킨다.
 
-- 막힌 요청은 `/var/log/nginx/error.log`에 `limiting requests, excess: ... by zone "..."`(error 레벨)로, access.log에는 429로 남는다.
+- 막힌 요청은 `/var/log/nginx/error.log`에 `limiting requests, excess: ... by zone "..."`(error 레벨)로, access.log에는 429로 남는다. 비컨(`/ev`)은 오류 로그를 남기지 않는다(그 줄에는 요청 줄과 Referer 전체가 실려 한 줄에 브라우저 ID와 본 책이 같이 남는다). 비컨 거절은 access.log의 429로만 센다(하루 보고서 [제한]).
 - 사람이 막힌다면 dry run을 다시 켜지 말고 한도 숫자를 늘린다(dry run을 켜면 스캐너·폭주도 전부 통과한다). 한도를 더 빡빡하게 바꿀 때만 그 규칙에 잠시 `on`으로 관찰한다.
 - 사이트 설정 반영은 아래 'Nginx 설정 반영' 절의 스크립트로 한다.
 
