@@ -126,7 +126,7 @@ class AccessLogTest(unittest.TestCase):
         ]
         s = r.summarize_access(lines, START, END)
         b = s.beacon
-        self.assertEqual((b.no_id, b.errors, len(b.visitors)), (6, 1, 0))
+        self.assertEqual((b.no_id, b.errors, len(b.visitors), b.limited), (6, 1, 0, 1))
         self.assertEqual(b.outs, {"yes24": 2, "lib_site": 1, r.OTHER: 1})
         self.assertEqual(b.outs_from_summary, {"yes24": 1})
         self.assertEqual((s.api_total, s.unique_ips), (1, 1))
@@ -659,6 +659,12 @@ class RenderTest(unittest.TestCase):
         self.assertIn("검색 2, 0건 1 (50.0%)", text)
         order = [text.index(h) for h in ("[결과 품질]", "[앱이 뜬 뒤 합계]", "[재가동 기록에 붙일 한 행]")]
         self.assertEqual(order, sorted(order))
+
+    def test_비컨_거절은_접근_로그의_429로_센다(self):
+        # /ev는 오류 로그를 남기지 않는다(deploy/nginx/checkbook.conf) — Nginx 거절(오류 로그)에서 조용히 빠지지 않게
+        src = busy_day()
+        src.access_extra += [ev("t=visit&lib=0", status=429), ev("t=visit&lib=0", status=429)]
+        self.assertIn("비컨 거절(접근 로그 429): 2회", r.render(r.build_report(DAY, src)))
 
     def test_응답_시간_줄은_표본이_작으면_p99를_참고로_적는다(self):
         self.assertEqual(r.latency_cell([0.1, 0.2, 0.3]), "n=3 p50 0.20 p95 0.30 p99 0.30(참고)")

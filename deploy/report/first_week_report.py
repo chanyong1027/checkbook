@@ -101,6 +101,7 @@ class BeaconSummary:
     outs: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # t=out의 k=
     outs_from_summary: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # 그중 from=sum
     errors: int = 0  # t=err. 화면은 여기에 ID를 싣지 않고, 실려 와도 세지 않는다
+    limited: int = 0  # Nginx가 막은 비컨(429). /ev는 오류 로그를 남기지 않아 여기서만 센다
 
     def add(self, query):
         q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
@@ -178,8 +179,10 @@ def summarize_access(lines, start, end):
         seen_any = True
         path, _, query = m["target"].partition("?")
         if path == BEACON_PATH:
-            if m["method"] == "POST" and m["status"] == "204":  # 429(Nginx가 막음)는 세지 않는다
+            if m["method"] == "POST" and m["status"] == "204":
                 beacon.add(query)
+            elif m["status"] == "429":  # Nginx가 막은 신호는 내용을 세지 않고 거절 수로만
+                beacon.limited += 1
             continue
         if path == HEALTH_PATH or not path.startswith("/api/"):
             continue
@@ -915,6 +918,8 @@ def render(rep, show_zero_queries=False):
                    + (f", dry run {lim.dry_run}" if lim.dry_run else ""))
     else:
         out.append(f"  Nginx 거절: {MISSING}")
+    if _ok(rep, "Nginx 접근 로그"):
+        out.append(f"  비컨 거절(접근 로그 429): {rep.access.beacon.limited}회 — /ev는 오류 로그를 남기지 않아 위 Nginx 거절에 없다")
     out.append("")
 
     out.append("[결과 품질] 앱 로그")
