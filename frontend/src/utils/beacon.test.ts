@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ErrorFilter, NO_STATS_KEY, SEND_VISITOR_ID, actParams, beaconUrl, dropFirstDay, hasSavedLibraries, isOutKind, outParamsOf, outgoing,
-  rejectionMessage, sendActivity, setStatsOff, statsOff, visitParams,
+  forgetIdIfNotSending, rejectionMessage, sendActivity, setStatsOff, statsOff, visitParams,
 } from './beacon.ts'
 import { VISITOR_ID_KEY } from './visitorId.ts'
 
@@ -204,6 +204,26 @@ test('되돌리기 상수: 끄면 ID 없이 보내고 저장된 ID를 지운다'
   const local = memoryStore({ [VISITOR_ID_KEY]: ID })
   assert.deepEqual(outgoing(actParams('search'), local, { ...on, sendId: false }), { t: 'act', k: 'search' })
   assert.equal(local.map.has(VISITOR_ID_KEY), false)
+  // 오류 신호만 나가도 지운다
+  const errOnly = memoryStore({ [VISITOR_ID_KEY]: ID })
+  assert.deepEqual(outgoing({ t: 'err', m: 'x' }, errOnly, { ...on, sendId: false }), { t: 'err', m: 'x' })
+  assert.equal(errOnly.map.has(VISITOR_ID_KEY), false)
+})
+
+test('앱 시작 때 보내지 않을 브라우저(GPC·통계 끔·되돌리기)면 전송이 없어도 남은 ID를 지운다', () => {
+  const cases: [Record<string, string>, { gpc: boolean; sendId: boolean }][] = [
+    [{}, { gpc: true, sendId: true }],
+    [{ [NO_STATS_KEY]: '1' }, { gpc: false, sendId: true }],
+    [{}, { gpc: false, sendId: false }],
+  ]
+  for (const [init, opts] of cases) {
+    const local = memoryStore({ ...init, [VISITOR_ID_KEY]: ID })
+    forgetIdIfNotSending(local, opts)
+    assert.equal(local.map.has(VISITOR_ID_KEY), false)
+  }
+  const sending = memoryStore({ [VISITOR_ID_KEY]: ID })
+  forgetIdIfNotSending(sending, { gpc: false, sendId: true })
+  assert.equal(sending.map.get(VISITOR_ID_KEY), ID) // 보내는 브라우저는 그대로
 })
 
 test('ID를 만드는 사이 다른 탭에서 통계를 끄면 보내지 않고 만든 ID도 남기지 않는다', () => {

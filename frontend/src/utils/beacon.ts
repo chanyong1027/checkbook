@@ -114,11 +114,11 @@ export function outgoing(params: Record<string, string>, local: KeyValueStore | 
     forgetVisitorId(local)
     return null
   }
-  if (params.t === 'err') return params // 오류 메시지는 사람과 잇지 않는다
   if (!opts.sendId) {
     forgetVisitorId(local)
     return params
   }
+  if (params.t === 'err') return params // 오류 메시지는 사람과 잇지 않는다
   const id = visitorId(local, opts.newId)
   // ID를 만드는 사이 다른 탭에서 끈 것이 이미 보이면 방금 만든 ID를 남기지 않는다(다른 탭의 저장은 늦게 보여 틈을 줄일 뿐이다.
   // 남은 ID는 다음 전송의 첫 검사에서 지워진다)
@@ -127,6 +127,14 @@ export function outgoing(params: Record<string, string>, local: KeyValueStore | 
     return null
   }
   return id ? { ...params, id } : params
+}
+
+/**
+ * 앱 시작 때: ID를 보내지 않을 브라우저(GPC·통계 끔·되돌리기)면 남은 ID를 지운다. 이 탭에서 visit을 이미 보냈으면
+ * 새로고침해도 visit이 나가지 않아, 다음 전송이 없으면 outgoing의 삭제가 돌지 않는다
+ */
+export function forgetIdIfNotSending(local: KeyValueStore | null, opts: Pick<SendOptions, 'gpc' | 'sendId'>): void {
+  if (opts.gpc || !opts.sendId || statsOff(local)) forgetVisitorId(local)
 }
 
 export function actParams(k: ActKind): Record<string, string> {
@@ -248,6 +256,7 @@ export function startBeacon(): void {
   started = true
   const local = localStore()
   dropFirstDay(local)
+  forgetIdIfNotSending(local, { gpc: gpcOn(), sendId: SEND_VISITOR_ID })
   const visit = visitParams(local, safeStore(() => window.sessionStorage))
   if (visit) send(visit)
 
