@@ -113,6 +113,7 @@ class AccessLogTest(unittest.TestCase):
             ev("t=out&k=%3Cscript%3E"),  # 알려진 종류가 아니면 글자를 그대로 찍지 않는다
             ev("t=err&m=TypeError&at=index.js:1:2"),
             ev("t=visit&r=new&lib=0", status=429),  # Nginx가 막은 신호는 세지 않는다
+            access("203.0.113.5", utc(1), "/ev?t=visit&r=new&lib=0", status=204),  # 비컨은 POST만 보낸다
             access("203.0.113.5", utc(1), "/api/search?code=1"),
         ]
         s = r.summarize_access(lines, START, END)
@@ -133,10 +134,12 @@ class AccessLogTest(unittest.TestCase):
             access("203.0.113.1", utc(1), "/api/books/search?q=a&page=1&size=10", rt="0.190", ua="x rt=7.0 y"),
             access("203.0.113.1", utc(1), "/api/public-libraries/availability/batch", rt="0.440") + " lo=gps",
             access("203.0.113.1", utc(1), "/api/elibraries/search?isbn=1", rt="0.870"),
+            # upstream을 다시 시도하면 urt에 값이 여럿 찍힌다 — 느린 줄이 빠지면 p95가 낮게 나온다
+            access("203.0.113.1", utc(1), "/api/search?code=5") + " rt=2.500 urt=1.000, 1.500",
             access("203.0.113.1", utc(1), "/api/featured", rt="0.010"),  # 네 경로 밖은 모으지 않는다
         ]
         s = r.summarize_access(lines, START, END)
-        self.assertEqual(s.latency, {"상세": [0.8, 1.2], "검색": [0.19], "도서관 배치": [0.44], "전자도서관": [0.87]})
+        self.assertEqual(s.latency, {"상세": [0.8, 1.2, 2.5], "검색": [0.19], "도서관 배치": [0.44], "전자도서관": [0.87]})
         self.assertEqual(s.status_5xx, 1)
 
     def test_검색창_첫_쪽만_따로_센다(self):
@@ -226,6 +229,15 @@ class AppLogTest(unittest.TestCase):
         s = r.summarize_app_log(lines)
         self.assertEqual((s.search_box, s.search_zero), (3, 2))
         self.assertEqual(s.zero_queries, ["돈키호체", "a, page=9, size=3, b"])
+
+    def test_예산_로그는_공급자_이름만_잡고_검색어는_찍지_않는다(self):
+        # 카카오가 실패하면 KakaoBookClient가 query=를 그대로 남긴다 — 검색어에 예산 문구가 들어 있어도 보고서·Slack에 안 나간다
+        p = "2026-11-15T01:00:00.000Z  WARN 1 --- [checkbook] [x] c.c.c.k.KakaoBookClient : "
+        lines = [p + "카카오 검색 실패: query=a: 내주소010-1234 하루 예산 차단선 도달 — 자정, status=500",
+                 p + "카카오 검색 실패: query=b: 내주소010 오늘 호출 1회 — 하루 한도 2의 80% 도달, status=500",
+                 "... c.c.c.r.ExternalCallBudget : yes24 하루 예산 차단선 도달 — 자정(KST)까지 사용자 요청 호출을 막음"]
+        s = r.summarize_app_log(lines)
+        self.assertEqual((s.budget_blocked, s.budget_warned), (["yes24"], []))
 
     def test_앱_로그가_0줄이면_수집_안_됨(self):
         # 매일 도는 스케줄(인기 도서 갱신)이 로그를 남기므로 하루 0줄은 수집 문제로 본다
@@ -608,6 +620,15 @@ class SummaryLineTest(unittest.TestCase):
         prom = PROM.replace("external_budget_sync_failures_total 0.0", "external_budget_sync_failures_total 2.0")
         self.assertIn("예산 최대 5.0% 미확정", r.summary_line(r.build_report(DAY, busy_day(prom=prom))))
 
+    def test_차단선이_모두_0이어도_요약_줄이_나온다(self):
+        prom = PROM.replace('external_budget_limit{kind="block",provider="yes24"} 19000.0',
+                            'external_budget_limit{kind="block",provider="yes24"} 0.0').replace(
+            'external_budget_limit{kind="block",provider="datanaru"} 28500.0',
+            'external_budget_limit{kind="block",provider="datanaru"} 0.0')
+        line = r.summary_line(r.build_report(DAY, busy_day(prom=prom)))
+        self.assertNotIn("예산 최대", line)
+        self.assertIn("상세 3", line)
+
     def test_검색_로그가_없는데_접근_로그에_첫_쪽_검색이_있으면_0이_아니라_모름(self):
         # 앱 로그 문구가 바뀌면 검색이 0으로 보인다 — 숨기지 않는다
         src = busy_day()
@@ -643,9 +664,12 @@ class RenderTest(unittest.TestCase):
 class _Hook(http.server.BaseHTTPRequestHandler):
     status = 200
     received = []
+    stdout = None  # 받는 순간 보고서가 이미 다 찍혀 있었나 보려고
+    stdout_at_post = None
 
     def do_POST(self):
         type(self).received.append(self.rfile.read(int(self.headers["Content-Length"])))
+        type(self).stdout_at_post = type(self).stdout.getvalue() if type(self).stdout else None
         self.send_response(self.status)
         self.end_headers()
         self.wfile.write(b"no_service" if self.status >= 400 else b"ok")
@@ -657,7 +681,7 @@ class _Hook(http.server.BaseHTTPRequestHandler):
 class SlackTest(unittest.TestCase):
 
     def setUp(self):
-        _Hook.status, _Hook.received = 200, []
+        _Hook.status, _Hook.received, _Hook.stdout, _Hook.stdout_at_post = 200, [], None, None
         self.server = http.server.HTTPServer(("127.0.0.1", 0), _Hook)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(self.server.server_close)
@@ -680,6 +704,7 @@ class SlackTest(unittest.TestCase):
 
     def run_main(self, *extra):
         out, err = io.StringIO(), io.StringIO()
+        _Hook.stdout = out
         with mock.patch.object(r, "ServerSources", lambda *a: busy_day()), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = r.main(["--date", DAY.isoformat(), "--slack-webhook-file", self.hook_file, *extra])
@@ -691,8 +716,28 @@ class SlackTest(unittest.TestCase):
         self.assertEqual(len(_Hook.received), 1)
         text = json.loads(_Hook.received[0])["text"]
         summary, body = out.split("\n\n", 1)
-        self.assertEqual(text, f"{summary}\n```\n{body.rstrip()}\n```")
+        self.assertEqual(text, r.slack_text(summary, body.rstrip()))
+        self.assertTrue(text.startswith(summary + "\n```\n"))
         self.assertNotIn(self.url, out + err)
+
+    def test_보낼_때는_보고서가_이미_다_찍혀_있다(self):
+        # 감싸개가 stdout을 파일로 받는다 — 전송이 멈추거나 죽어도 파일은 온전해야 한다
+        self.run_main()
+        self.assertIn("[재가동 기록에 붙일 한 행]", _Hook.stdout_at_post)
+
+    def test_웹훅_파일_글자가_깨져도_종료_코드_2(self):
+        with open(self.hook_file, "wb") as f:
+            f.write(b"\xff\xfe" + self.url.encode())
+        code, out, err = self.run_main()
+        self.assertEqual(code, 2)
+        self.assertIn("Slack 전송 실패", err)
+        self.assertIn("[원천]", out)
+        self.assertNotIn("SECRETxyz", out + err)
+
+    def test_Slack_제어_문자는_바꿔서_보낸다(self):
+        text = r.slack_text("✅ a & b", "n<100 이유 <https://x|y>")
+        self.assertIn("✅ a &amp; b", text)
+        self.assertIn("n&lt;100 이유 &lt;https://x|y&gt;", text)
 
     def test_Slack에는_검색어도_IP도_가지_않는다(self):
         self.run_main("--zero-queries")

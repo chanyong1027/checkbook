@@ -64,7 +64,7 @@ def _in(ts, start, end):
 
 ACCESS_RE = re.compile(r'^(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] "(?P<method>[A-Z]+) (?P<target>\S+)[^"]*" (?P<status>\d{3}) ')
 # deploy/nginx/checkbook.conf가 combined 뒤에 붙이는 응답 시간. 줄 끝에서만 찾는다(사용자 에이전트 안의 rt=에 속지 않게)
-RT_RE = re.compile(r'" rt=(?P<rt>\d+(?:\.\d+)?) urt=\S+(?: lo=\S+)?$')
+RT_RE = re.compile(r'" rt=(?P<rt>\d+(?:\.\d+)?) urt=[^"]*?(?: lo=\S+)?$')
 
 OTHER = "그 밖"
 # beacon.ts의 VisitBucket·OUT_KINDS. 이 밖의 값은 OTHER로 묶는다(로그에 아무 글자나 남을 수 있어 그대로 찍지 않는다)
@@ -141,7 +141,7 @@ def summarize_access(lines, start, end):
         seen_any = True
         path, _, query = m["target"].partition("?")
         if path == BEACON_PATH:
-            if m["status"] == "204":  # 429(Nginx가 막음)는 세지 않는다
+            if m["method"] == "POST" and m["status"] == "204":  # 429(Nginx가 막음)는 세지 않는다
                 beacon.add(query)
             continue
         if path == HEALTH_PATH or not path.startswith("/api/"):
@@ -222,8 +222,11 @@ def summarize_nginx_limits(lines, start, end, server_tz):
 # IP마다 하루 첫 거절만 남는다(ClientDailyLimitInterceptor firstRejects). client는 IPv4 끝자리를 가린 값(a.b.c.x)이라
 # 같은 /24는 한 대역으로 합쳐진다. 거절 횟수는 액추에이터 ratelimit_client_rejected_total(앱이 뜬 뒤 합계)
 CLIENT_LIMIT_RE = re.compile(r"사용자 하루 요청 한도\(\d+\) 초과: client=(\S+?),")
-BLOCKED_RE = re.compile(r": (\S+) 하루 예산 차단선 도달")
-WARNED_RE = re.compile(r": (\S+) 오늘 호출 \d+회 — 하루 한도 \d+의 80% 도달")
+# 공급자 이름은 ExternalProvider.tag()로 정해져 있다. \S+로 잡으면 같은 문구가 든 검색어(실패 로그의 query=)가
+# 보고서·Slack에 그대로 찍힌다 — 허용 목록 값만 잡는다
+PROVIDER_TAGS = r"(yes24|datanaru|millie|kakao|elibrary)"
+BLOCKED_RE = re.compile(r": " + PROVIDER_TAGS + r" 하루 예산 차단선 도달 — ")
+WARNED_RE = re.compile(r": " + PROVIDER_TAGS + r" 오늘 호출 \d+회 — 하루 한도 \d+의 80% 도달")
 # BookSearchService. 검색어에 쉼표가 있을 수 있어 뒤에서부터 맞춘다(.*가 욕심껏 먹고 마지막 ', page='에서 멈춘다)
 BOOK_SEARCH_RE = re.compile(r"책 후보 검색: query=(?P<q>.*), "
                             r"page=(?P<page>\d+), size=(?P<size>\d+), total=(?P<total>\d+)\s*$")
@@ -591,7 +594,10 @@ def _budget_max(rep):
     """공급자별 그날 사용량 ÷ 차단선 중 가장 큰 값. 차단선(액추에이터)이나 DB가 없으면 None"""
     if not (_ok(rep, "DB") and _ok(rep, "액추에이터") and rep.metrics.block_limits):
         return None
-    rate = max(rep.budget.providers.get(p, 0) / limit for p, limit in rep.metrics.block_limits.items() if limit)
+    rate = max((rep.budget.providers.get(p, 0) / limit for p, limit in rep.metrics.block_limits.items() if limit),
+               default=None)
+    if rate is None:
+        return None
     return f"예산 최대 {rate * 100:.1f}%" + (" 미확정" if rep.budget.note.startswith("미확정") else "")
 
 
@@ -814,11 +820,16 @@ def read_webhook(path):
     return url
 
 
+def _slack_escape(text):
+    """Slack은 text의 & < >를 제어 문자로 읽는다(<…>는 링크·멘션). 그 셋만 바꾸라는 것이 Slack 문서의 규칙이다"""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def slack_text(summary, body):
     """요약 한 줄 + 보고서 본문을 코드 블록으로(줄 맞춤이 그대로 보이게)"""
     if len(body) > SLACK_MAX_BODY:
         body = body[:SLACK_MAX_BODY].rstrip() + "\n… (잘림 — 전체는 서버 파일)"
-    return f"{summary}\n```\n{body}\n```"
+    return f"{_slack_escape(summary)}\n```\n{_slack_escape(body)}\n```"
 
 
 def send_slack(webhook_file, summary, body):
@@ -949,7 +960,11 @@ def main(argv=None):
     code = 1 if rep.missing or rep.partial else 0
     if args.slack_webhook_file:
         summary, _, body = render(rep).partition("\n\n")
-        if error := send_slack(args.slack_webhook_file, summary, body):
+        try:
+            error = send_slack(args.slack_webhook_file, summary, body)
+        except Exception as e:  # 파일 글자가 깨짐(UnicodeDecodeError) 등 — 문구(str(e))는 찍지 않는다
+            error = f"보내지 못함({type(e).__name__})"
+        if error:
             print(f"Slack 전송 실패: {error}", file=sys.stderr, flush=True)
             return code or 2  # 1 = 수집 문제(README), 2 = 수집은 됐고 전송만 실패
     return code
