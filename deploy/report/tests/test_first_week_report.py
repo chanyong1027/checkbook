@@ -33,6 +33,16 @@ def utc(h, m=0, day=15):
     return dt.datetime(2026, 11, day, h, m, tzinfo=dt.timezone.utc)
 
 
+def ev(q, status=204, ip="203.0.113.5", at=None):
+    """화면이 sendBeacon(POST)으로 보낸 /ev 한 줄"""
+    return access(ip, at or utc(1), f"/ev?{q}", status=status, method="POST")
+
+
+def vid(n):
+    """합성 브라우저 ID(UUID v4 모양)"""
+    return f"00000000-0000-4000-8000-{n:012d}"
+
+
 class DayWindowTest(unittest.TestCase):
 
     def test_KST_하루를_UTC로_바꾼다(self):
@@ -105,10 +115,8 @@ class AccessLogTest(unittest.TestCase):
         self.assertFalse(s.alive)
 
     def test_비컨은_종류별로_세고_API_합계에는_넣지_않는다(self):
-        ev = lambda q, status=204: access("203.0.113.5", utc(1), f"/ev?{q}", status=status, method="POST")  # noqa: E731
         lines = [
-            ev("t=visit&r=new&lib=0"), ev("t=visit&r=new&lib=0"), ev("t=visit&r=1d&lib=1"),
-            ev("t=visit&r=zz&lib=1"),  # 알려진 구간이 아니면 '그 밖'
+            ev("t=visit&r=new&lib=0"), ev("t=visit&r=1d&lib=1"),  # ID 전 화면의 줄: r=는 읽지 않고 'ID 없는 신호'
             ev("t=out&k=yes24&from=sum"), ev("t=out&k=yes24"), ev("t=out&k=lib_site"),
             ev("t=out&k=%3Cscript%3E"),  # 알려진 종류가 아니면 글자를 그대로 찍지 않는다
             ev("t=err&m=TypeError&at=index.js:1:2"),
@@ -118,8 +126,7 @@ class AccessLogTest(unittest.TestCase):
         ]
         s = r.summarize_access(lines, START, END)
         b = s.beacon
-        self.assertEqual((b.visits, b.with_lib, b.errors), (4, 2, 1))
-        self.assertEqual(b.buckets, {"new": 2, "1d": 1, r.OTHER: 1})
+        self.assertEqual((b.no_id, b.errors, len(b.visitors)), (6, 1, 0))
         self.assertEqual(b.outs, {"yes24": 2, "lib_site": 1, r.OTHER: 1})
         self.assertEqual(b.outs_from_summary, {"yes24": 1})
         self.assertEqual((s.api_total, s.unique_ips), (1, 1))
@@ -603,7 +610,7 @@ class SummaryLineTest(unittest.TestCase):
     def test_원천이_모두_정상이면_한_줄에_그날_상태가_다_있다(self):
         line = r.summary_line(r.build_report(DAY, busy_day()))
         self.assertTrue(line.startswith("✅ 11-15(일) "), line)  # 2026-11-15는 일요일
-        for part in ("상세 3", "검색 2(0건 1)", "새 브라우저 1", "상세 p95 1.13초", "5xx 1", "섹션 실패 0", "예산 최대 5.0%"):
+        for part in ("상세 3", "검색 2(0건 1)", "ID 없는 신호 1", "상세 p95 1.13초", "5xx 1", "섹션 실패 0", "예산 최대 5.0%"):
             self.assertIn(part, line)
 
     def test_수집이_안_된_원천이_있으면_경고와_이름이_맨_앞에_온다(self):
@@ -648,7 +655,7 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(text.splitlines()[0], r.summary_line(r.build_report(DAY, busy_day())))
         for head in ("[방문]", "[검색창]", "[응답 시간]"):
             self.assertIn(head, text)
-        self.assertIn("하한", text.split("[방문]")[1].splitlines()[0])
+        self.assertIn("광고 차단", text.split("[방문]")[1].splitlines()[0])
         self.assertIn("검색 2, 0건 1 (50.0%)", text)
         order = [text.index(h) for h in ("[결과 품질]", "[앱이 뜬 뒤 합계]", "[재가동 기록에 붙일 한 행]")]
         self.assertEqual(order, sorted(order))
@@ -662,6 +669,204 @@ class RenderTest(unittest.TestCase):
         rep = r.build_report(DAY, busy_day())
         self.assertNotIn("돈키호체", r.render(rep))
         self.assertIn("돈키호체", r.render(rep, show_zero_queries=True))
+
+
+class VisitorBeaconTest(unittest.TestCase):
+    """브라우저 ID로 센다(설계 notes/plans/2026-12-08-방문자-익명ID-설계.md, 다음 PR에서 화면이 ID를 싣는다)"""
+
+    def beacon(self, *lines):
+        return r.summarize_access(list(lines), START, END).beacon
+
+    def test_같은_ID의_여러_줄은_한_브라우저다(self):
+        b = self.beacon(ev(f"t=visit&lib=0&id={vid(1)}"), ev(f"t=act&k=search&id={vid(1)}"),
+                        ev(f"t=act&k=detail&id={vid(1)}"), ev(f"t=visit&lib=0&id={vid(1)}"))
+        self.assertEqual((len(b.visitors), len(b.active), b.no_id), (1, 1, 0))
+
+    def test_방문은_홈만_본_브라우저도_DAU는_검색이나_상세를_연_브라우저만(self):
+        b = self.beacon(ev(f"t=visit&lib=0&id={vid(1)}"),  # 홈만 보고 나감
+                        ev(f"t=visit&lib=0&id={vid(2)}"), ev(f"t=act&k=search&id={vid(2)}"),
+                        ev(f"t=act&k=detail&id={vid(3)}"),  # 공유 링크로 상세에 바로 옴
+                        ev(f"t=out&k=map&id={vid(4)}"),
+                        ev(f"t=act&k=zz&id={vid(5)}"))  # 모르는 활동 종류는 활성이 아니다
+        self.assertEqual(len(b.visitors), 5)
+        self.assertEqual(b.active, {vid(2), vid(3)})
+
+    def test_UUID_모양이_아닌_ID는_ID_없음이다(self):
+        b = self.beacon(ev("t=visit&lib=0&id=abc"), ev("t=act&k=search&id=" + "a" * 36),
+                        ev(f"t=act&k=search&id={vid(1)}x"), ev("t=act&k=search&id="), ev("t=act&k=search"))
+        self.assertEqual((len(b.visitors), len(b.active), b.no_id), (0, 0, 5))
+
+    def test_대문자_UUID는_같은_ID로_본다(self):
+        b = self.beacon(ev(f"t=act&k=search&id={vid(1).upper().replace('-4000-', '-4ABC-')}"),
+                        ev(f"t=act&k=search&id={vid(1).replace('-4000-', '-4abc-')}"))
+        self.assertEqual(len(b.active), 1)
+
+    def test_화면_오류의_ID는_세지_않는다(self):
+        b = self.beacon(ev(f"t=err&m=x&at=y&id={vid(1)}"))
+        self.assertEqual((b.errors, len(b.visitors), b.no_id), (1, 0, 0))
+
+    def test_상세에서_바깥으로_간_브라우저(self):
+        b = self.beacon(ev(f"t=act&k=detail&id={vid(1)}"), ev(f"t=out&k=yes24&id={vid(1)}"),
+                        ev(f"t=act&k=detail&id={vid(2)}"),
+                        ev(f"t=act&k=detail&id={vid(3)}"), ev(f"t=out&k=map&id={vid(3)}"), ev(f"t=out&k=elib&id={vid(3)}"),
+                        ev(f"t=out&k=map&id={vid(4)}"))  # 상세를 안 연 브라우저의 바깥 이동은 분자에 없다
+        self.assertEqual(r.detail_to_out(b), (2, 3))
+
+    def test_내_도서관_설정은_브라우저_수로_센다(self):
+        b = self.beacon(ev(f"t=visit&lib=1&id={vid(1)}"), ev(f"t=visit&lib=1&id={vid(1)}"),
+                        ev(f"t=visit&lib=0&id={vid(2)}"), ev("t=visit&lib=1"))
+        self.assertEqual(len(b.with_lib), 1)
+
+
+def id_day(n, active=(), visitors=()):
+    """그날 /ev 줄: active는 검색한 ID 번호, visitors는 홈만 본 ID 번호"""
+    return [ev(f"t=act&k=search&id={vid(i)}", at=utc(2, n)) for i in active] + \
+        [ev(f"t=visit&lib=0&id={vid(i)}", at=utc(2, n)) for i in visitors]
+
+
+class IdStoreTest(unittest.TestCase):
+    """--id-store: 날짜별 활성 ID 파일(35일). DAU·MAU·이전 30일 이용"""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = os.path.join(self.dir.name, "sub", "active-ids.tsv")  # 폴더가 없으면 만든다
+
+    def seed(self, days):
+        """{날짜: [ID 번호]} → 파일. 값이 None이면 상태 줄 없이 ID 줄만(쓰다 만 것처럼)"""
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "w") as f:
+            for d, ids in sorted(days.items()):
+                if ids is not None:
+                    f.write(f"{d}\t#ok\t{len(ids)}\n")
+                f.writelines(f"{d}\t{vid(i)}\n" for i in ids or ())
+
+    def stored(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def run_day(self, lines, day=DAY, **kw):
+        start, _ = r.day_window(day)
+        shift = start - START  # 다른 날도 같은 시각으로
+        moved = []
+        for line in lines:
+            m = r.ACCESS_RE.match(line)
+            t = dt.datetime.strptime(m["time"], "%d/%b/%Y:%H:%M:%S %z") + shift
+            moved.append(line.replace(m["time"], f"{t:%d/%b/%Y:%H:%M:%S} +0000"))
+        return r.build_report(day, FakeSources(access_extra=moved, **kw), id_store=self.path)
+
+    def test_ID가_없는_날은_수집_시작_전이라_쓰지_않는다(self):
+        rep = self.run_day([ev("t=visit&r=new&lib=0")])
+        self.assertFalse(os.path.exists(self.path))
+        self.assertIsNone(rep.visitors.mau)
+        self.assertIn("ID 없는 신호 1", r.summary_line(rep))
+        self.assertNotIn("MAU", r.summary_line(rep))
+
+    def test_첫_ID가_온_날부터_쓰고_파일은_600이다(self):
+        self.run_day(id_day(1, active=[1, 2], visitors=[3]))
+        self.assertEqual(self.stored(), f"{DAY}\t#ok\t2\n{DAY}\t{vid(1)}\n{DAY}\t{vid(2)}\n")
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.dirname(self.path)).st_mode & 0o777, 0o700)
+
+    def test_홈만_본_브라우저만_있어도_수집은_시작한다(self):
+        self.run_day(id_day(1, visitors=[3]))
+        self.assertEqual(self.stored(), f"{DAY}\t#ok\t0\n")
+
+    def test_시작한_뒤로는_활성_0명인_날도_ok_0으로_남긴다(self):
+        self.seed({DAY - dt.timedelta(days=1): [1]})
+        self.run_day([])
+        self.assertIn(f"{DAY}\t#ok\t0\n", self.stored())
+
+    def test_접근_로그를_일부만_읽은_날은_쓰지_않고_사유를_남긴다(self):
+        self.seed({DAY - dt.timedelta(days=1): [1]})
+        before = self.stored()
+        rep = self.run_day(id_day(1, active=[1, 2]), partial_files=["access.log.1(PermissionError)"])
+        self.assertEqual(self.stored(), before)
+        self.assertIn("쓰지 않음", r.render(rep))
+
+    def test_접근_로그가_죽은_날은_쓰지_않는다(self):
+        self.seed({DAY - dt.timedelta(days=1): [1]})
+        before = self.stored()
+        self.run_day([], access=True)
+        self.assertEqual(self.stored(), before)
+
+    def test_일부만_읽은_재실행이_정상_기록을_덮지_않는다(self):
+        self.run_day(id_day(1, active=[1, 2, 3]))
+        before = self.stored()
+        self.run_day(id_day(1, active=[1]), partial_files=["access.log.1(EOFError)"])
+        self.assertEqual(self.stored(), before)
+
+    def test_같은_날짜를_다시_돌리면_그_날짜만_바꾼다(self):
+        yday = DAY - dt.timedelta(days=1)
+        self.seed({yday: [7], DAY: [1, 2, 3]})
+        self.run_day(id_day(1, active=[4]))
+        self.assertEqual(self.stored(), f"{yday}\t#ok\t1\n{yday}\t{vid(7)}\n{DAY}\t#ok\t1\n{DAY}\t{vid(4)}\n")
+
+    def test_35일_지난_줄은_지운다(self):
+        self.seed({DAY - dt.timedelta(days=35): [1], DAY - dt.timedelta(days=34): [2]})
+        self.run_day(id_day(1, active=[3]))
+        self.assertNotIn(str(DAY - dt.timedelta(days=35)), self.stored())
+        self.assertIn(f"{DAY - dt.timedelta(days=34)}\t{vid(2)}", self.stored())
+
+    def test_쓰지_않는_날에도_35일_지난_줄은_지운다(self):
+        self.seed({DAY - dt.timedelta(days=40): [1], DAY - dt.timedelta(days=1): [2]})
+        self.run_day([], partial_files=["access.log.1(EOFError)"])
+        self.assertNotIn(str(DAY - dt.timedelta(days=40)), self.stored())
+        self.assertNotIn(f"{DAY}\t", self.stored())
+
+    def test_MAU는_최근_30일_활성_ID이고_며칠치인지_함께(self):
+        self.seed({DAY - dt.timedelta(days=29): [1], DAY - dt.timedelta(days=30): [2],  # 30일 전은 MAU 밖
+                   DAY - dt.timedelta(days=3): [1, 3], DAY - dt.timedelta(days=2): None})  # 상태 줄 없는 날은 누락
+        with open(self.path, "a") as f:
+            f.write(f"{DAY - dt.timedelta(days=2)}\t{vid(9)}\n")
+        rep = self.run_day(id_day(1, active=[3, 4]))
+        h = rep.visitors
+        self.assertEqual((h.mau, h.mau_days), (3, 3))  # ID 1·3·4, 29일 전·3일 전·오늘
+        self.assertIn("MAU 3", r.summary_line(rep))
+        self.assertIn("MAU(최근 30일, 같은 기준) 3 (30일 중 3일 집계)", r.render(rep))
+
+    def test_이전_30일에도_이용은_오늘_DAU_중_이전_30일_기록에_있는_ID(self):
+        self.seed({DAY - dt.timedelta(days=31): [1], DAY - dt.timedelta(days=30): [2],
+                   DAY - dt.timedelta(days=1): [3]})
+        rep = self.run_day(id_day(1, active=[1, 2, 3, 4], visitors=[5]))
+        h = rep.visitors
+        self.assertEqual((h.returning, h.prior_days), (2, 2))  # 30일 전 ID 2, 어제 ID 3 / 31일 전은 창 밖
+        text = r.render(rep)
+        self.assertIn("방문 5 · DAU(검색 또는 상세) 4 — 그중 이전 30일에도 이용 2 (이전 30일 중 기록 2일)", text)
+        self.assertIn("방문 5 · DAU 4", r.summary_line(rep))
+
+    def test_ID_파일을_못_읽으면_수집_안_됨이고_보고서는_나온다(self):
+        os.makedirs(self.path)  # 파일 자리에 폴더 → 읽기 실패
+        rep = self.run_day(id_day(1, active=[1]))
+        self.assertIn("ID 파일", rep.missing)
+        text = r.render(rep)
+        self.assertIn("ID 파일: 수집 안 됨", text)
+        self.assertIn("DAU(검색 또는 상세) 1", text)
+
+    def test_ID_파일_없이_돌리면_MAU는_모름(self):
+        rep = r.build_report(DAY, FakeSources(access_extra=id_day(1, active=[1])))
+        self.assertIsNone(rep.visitors)
+        self.assertNotIn("MAU", r.summary_line(rep))
+        self.assertIn("--id-store", r.render(rep))
+        self.assertNotIn("ID 파일", r.render(rep).split("[원천]")[1].split("\n\n")[0])
+
+    def test_ID_원문은_출력과_Slack_어디에도_없다(self):
+        self.seed({DAY - dt.timedelta(days=1): [1, 2]})
+        rep = self.run_day(id_day(1, active=[1, 3], visitors=[4]) + [ev(f"t=out&k=map&id={vid(1)}"),
+                                                                      ev(f"t=visit&lib=1&id={vid(4)}")])
+        out = r.render(rep) + r.render(rep, show_zero_queries=True) + r.markdown_row(rep)
+        for i in (1, 2, 3, 4):
+            self.assertNotIn(vid(i), out)
+        self.assertNotIn("8000-0000", out)
+
+    def test_main은_id_store를_받아_쓴다(self):
+        out = io.StringIO()
+        with mock.patch.object(r, "ServerSources", lambda *a: FakeSources(access_extra=id_day(1, active=[1]))), \
+                contextlib.redirect_stdout(out):
+            code = r.main(["--date", DAY.isoformat(), "--id-store", self.path])
+        self.assertEqual(code, 0)
+        self.assertIn(vid(1), self.stored())
+        self.assertNotIn(vid(1), out.getvalue())
 
 
 class _Hook(http.server.BaseHTTPRequestHandler):

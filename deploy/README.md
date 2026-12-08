@@ -16,7 +16,8 @@
 | `compose.yaml`, `deploy.sh`, `backup.sh` | `/opt/checkbook/releases/<커밋>/deploy/` | 이미지 라벨 커밋의 것을 래퍼가 꺼내 쓴다 |
 | `STATE_FORMAT_VERSION` | (커밋 안) | 되돌리기 하한선용 호환성 버전(정수) |
 | `nginx/checkbook.conf` | `/etc/nginx/sites-available/checkbook` | 사이트 설정(`apply-nginx.sh`로 손으로 반영) |
-| `nginx/cloudflare-realip.conf`, `security-headers.conf`, `proxy-app.conf` | `/etc/nginx/checkbook/` | 사이트 설정이 include(`apply-nginx.sh`로 손으로 반영) |
+| `nginx/cloudflare-realip.conf`, `security-headers.conf`, `proxy-app.conf`, `beacon-log.conf` | `/etc/nginx/checkbook/` | 사이트 설정이 include(`apply-nginx.sh`로 손으로 반영) |
+| `nginx/test-beacon-log.sh` | (로컬, Docker) | 서버와 같은 nginx 1.24에 위 설정을 올려 비컨(`/ev`) 줄에 본 책(ISBN)이 남지 않는지, 429 줄·오류 로그·`/api/` 줄 형식을 확인한다 |
 | `apply-nginx.sh` | (저장소 `/opt/checkbook/app/deploy/`에서 실행) | 위 Nginx 파일 반영: 비교·백업·검사·되돌리기·reload |
 | `alloy/config.alloy` | `/etc/alloy/config.alloy` | 지표·로그 수집 설정(`apply-alloy.sh`로 손으로 반영, 아래 '관측: Grafana Alloy') |
 | `apply-alloy.sh` | (저장소 `/opt/checkbook/app/deploy/`에서 실행) | Alloy 설정 반영: 비밀값 확인·validate·백업·restart·준비 확인·되돌리기 |
@@ -269,7 +270,10 @@ sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py --zero-querie
 - 웹훅은 보고서 전용 Incoming Webhook을 따로 만들어 쓴다(Grafana 연락처와 따로 끊을 수 있게). 파일은 실행하는 사용자(root) 소유 600이고 `https://hooks.slack.com/`로 시작하는 한 줄이어야 한다. 소유자가 다르거나 그룹·다른 사용자가 읽을 수 있으면 보내지 않는다. 3xx 응답은 따라가지 않고 실패로 남긴다.
 - 종료 코드: 0 정상, 1 수집 문제(아래), 2 수집은 됐고 Slack 전송만 실패. 둘 다면 1이다.
 - 맨 위 요약 줄: 원천이 모두 정상이면 ✅, `수집 안 됨`·`일부만`이 있으면 ⚠️와 원천 이름을 앞에 둔다. `수집 안 됨` 원천에서 나오는 값은 요약에서 뺀다(0으로 보이지 않게). `일부만`이면 값은 내지만 실제보다 적을 수 있다. "예산 최대"는 공급자별 그날 사용량 ÷ 차단선 중 큰 값이다.
-- [방문]: 비컨(`POST /ev`, 204만)에서 탭 열림(`t=visit`의 처음 온 뒤 구간·내 도서관 설정), 바깥 클릭(`t=out` 종류, 요약 칸), 화면 오류(`t=err`) 수를 센다. 광고 차단기·인앱 브라우저는 빠지므로 하한이다. 모르는 값은 그대로 찍지 않고 "그 밖"으로 묶는다.
+- [방문]: 비컨(`POST /ev`, 204만)의 브라우저 ID(`id=`, UUID 모양일 때만)로 센다. 방문 = `visit`·`act`·`out`의 고유 ID, DAU = `act`(검색 첫 쪽·상세 열기)의 고유 ID, 상세 → 바깥 이동 = 상세를 연 ID 중 같은 날 `out`이 있는 수. 바깥 클릭(`t=out` 종류, 요약 칸)과 화면 오류(`t=err`, ID 없음)는 건수다. 광고 차단·통계 끔은 빠지고 한 사람의 여러 브라우저는 따로 센다. ID가 없는 줄(ID 전 화면)은 "ID 없는 신호"로만 세고 옛 `r=`는 읽지 않는다. 모르는 값은 그대로 찍지 않고 "그 밖"으로 묶는다. ID 원문은 출력·Slack에 찍지 않는다.
+- ID 파일(`--id-store /var/lib/checkbook-report/active-ids.tsv`, cron 감싸개만 준다): 날마다 `날짜<TAB>#ok<TAB>활성 수` 상태 줄과 `날짜<TAB>활성 ID` 줄을 남겨 MAU(최근 30일)와 "이전 30일에도 이용"을 센다. 상태 줄이 없는 날은 수집 누락이고 `#ok 0`은 활성 0명이다.
+  - 그날 접근 로그를 온전히 읽었을 때만(수집 안 됨·일부만이 아닐 때) 그 날짜를 쓴다. 같은 날짜를 다시 돌리면 그 날짜만 바꿔 쓴다. 파일에 `#ok` 날이 아직 없으면 그날 ID 있는 신호가 있을 때만 쓴다(화면이 ID를 보내기 전 날을 0명으로 남기지 않게).
+  - 35일 지난 줄은 매번 지운다(처리방침의 "35일 뒤 삭제"). 파일은 root 600, 폴더는 없으면 700으로 만든다. 임시 파일에 다 쓴 뒤 바꿔 넣는다. 못 읽거나 못 쓰면 원천 "ID 파일"이 `수집 안 됨`이 된다(종료 코드 1).
 - [검색창]: 앱 로그 `책 후보 검색: … page=1, size=10, total=N` 줄로 검색창 첫 쪽 검색과 0건을 센다. 접근 로그의 "검색"(모든 쪽 + 상세 화면의 ISBN 조회)과 분모가 다르다. 접근 로그에는 첫 쪽 검색이 있는데 앱 로그에 이 줄이 없으면 0이 아니라 "모름"으로 찍는다(로그 문구가 바뀐 경우).
 - [응답 시간]: Nginx `rt=`(요청 전체 초), 200만, 상세·검색·도서관 배치·전자도서관. 백분위는 nearest-rank(실제 요청 하나의 값)다. 100건 미만이면 p99는 최댓값에 가까워 "(참고)"를 붙인다.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""CheckBook 첫 주 지표 보고 — 서버에서 하루(KST) 값을 한 번에 모아 출력한다. 읽기만 한다.
+"""CheckBook 첫 주 지표 보고 — 서버에서 하루(KST) 값을 한 번에 모아 출력한다. 읽기만 한다(--id-store 파일만 쓴다).
 
     sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py               # 어제(KST)
     sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py --date 2026-11-15
@@ -8,12 +8,13 @@
 DB external_call_budget(공급자 하루 사용량), 액추에이터(앱이 뜬 뒤 합계로만 있는 값).
 드문 사건은 로그 줄 수와 DB 값으로 센다 — Grafana의 increase()는 처음 생긴 카운터의 첫 값을 놓친다.
 원천마다 살아 있는지 먼저 보고, 죽었으면 값 대신 '수집 안 됨'과 이유를 찍는다(0과 구분).
-IP는 개수만 출력하고 원문은 출력·저장하지 않는다. 결정: notes/decisions/2026-11-13-첫주지표-결정카드.md(로컬 문서)
+IP는 개수만 출력하고 원문은 출력·저장하지 않는다. 브라우저 ID도 개수만 출력하고 원문은 --id-store 파일(35일)에만 쓴다. 결정: notes/decisions/2026-11-13-첫주지표-결정카드.md(로컬 문서)
 --slack-webhook-file을 주면 다 찍은 뒤 같은 글을 Slack으로 보낸다(서버 cron이 매일 00:20). Slack에는 IP·검색어가 가지 않는다.
 표준 라이브러리만 쓴다(서버 python3 그대로).
 """
 import argparse
 import collections
+import contextlib
 import dataclasses
 import datetime as dt
 import glob
@@ -24,6 +25,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -67,35 +69,70 @@ ACCESS_RE = re.compile(r'^(?P<ip>\S+) \S+ \S+ \[(?P<time>[^\]]+)\] "(?P<method>[
 RT_RE = re.compile(r'" rt=(?P<rt>\d+(?:\.\d+)?) urt=[^"]*?(?: lo=\S+)?$')
 
 OTHER = "그 밖"
-# beacon.ts의 VisitBucket·OUT_KINDS. 이 밖의 값은 OTHER로 묶는다(로그에 아무 글자나 남을 수 있어 그대로 찍지 않는다)
-VISIT_BUCKETS = {"new": "새 브라우저", "0d": "같은 날", "1d": "1일", "7d": "7일 안", "30d": "30일 안", "old": "그 뒤", "na": "모름"}
+# beacon.ts의 OUT_KINDS. 이 밖의 값은 OTHER로 묶는다(로그에 아무 글자나 남을 수 있어 그대로 찍지 않는다)
 OUT_KINDS = {"lib_site": "도서관 사이트", "lib_home": "도서관 홈", "map": "지도", "route": "길찾기", "elib": "전자도서관",
              "millie": "밀리", "sub": "구독 링크", "yes24": "YES24", "aladin": "알라딘", "offstore": "오프라인 서점"}
 
 
+# 브라우저 ID(id=, 화면이 localStorage에 둔 무작위 UUID). 이 모양이 아니면 ID 없음으로 본다 — 아무 글자나 사람 수로 세지 않게
+VISITOR_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+ACT_KINDS = ("search", "detail")  # t=act의 k=. 활성(DAU·MAU) = 검색 첫 쪽 실행 또는 상세 열기
+
+
+def visitor_id(q):
+    v = q.get("id", "").lower()
+    return v if VISITOR_ID_RE.fullmatch(v) else None
+
+
+def _ids():
+    return dataclasses.field(default_factory=set)
+
+
 @dataclasses.dataclass
 class BeaconSummary:
-    visits: int = 0  # t=visit — 탭당 한 번
-    buckets: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # r= 구간
-    with_lib: int = 0  # lib=1 — 내 도서관 설정이 있음
+    """ID 원문은 이 안(메모리)과 --id-store 파일에만 있다. 출력에는 개수만 쓴다.
+    ID 전 화면의 r=(처음 온 뒤 구간)은 읽지 않는다 — 재이용은 ID 파일로 센다"""
+    visitors: set = _ids()  # visit·act·out 중 ID가 있는 줄의 고유 ID — 방문(홈만 보고 나간 브라우저 포함)
+    active: set = _ids()  # act(검색 또는 상세)의 고유 ID — DAU, ID 파일에 남기는 값
+    detail: set = _ids()  # act k=detail
+    went_out: set = _ids()  # out
+    with_lib: set = _ids()  # visit lib=1 — 내 도서관 설정이 있음
+    no_id: int = 0  # visit·act·out 중 ID가 없거나 모양이 틀린 줄(ID 전 화면, 저장소가 막힌 브라우저)
     outs: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # t=out의 k=
     outs_from_summary: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # 그중 from=sum
-    errors: int = 0  # t=err
+    errors: int = 0  # t=err. 화면은 여기에 ID를 싣지 않고, 실려 와도 세지 않는다
 
     def add(self, query):
         q = {k: v[0] for k, v in urllib.parse.parse_qs(query).items()}
-        if q.get("t") == "visit":
-            self.visits += 1
-            self.buckets[q["r"] if q.get("r") in VISIT_BUCKETS else OTHER] += 1
-            if q.get("lib") == "1":
-                self.with_lib += 1
-        elif q.get("t") == "out":
+        t = q.get("t")
+        if t == "err":
+            self.errors += 1
+            return
+        if t not in ("visit", "act", "out"):
+            return
+        if t == "out":
             kind = q["k"] if q.get("k") in OUT_KINDS else OTHER
             self.outs[kind] += 1
             if q.get("from") == "sum":
                 self.outs_from_summary[kind] += 1
-        elif q.get("t") == "err":
-            self.errors += 1
+        vid = visitor_id(q)
+        if vid is None:
+            self.no_id += 1
+            return
+        self.visitors.add(vid)
+        if t == "visit" and q.get("lib") == "1":
+            self.with_lib.add(vid)
+        elif t == "act" and q.get("k") in ACT_KINDS:
+            self.active.add(vid)
+            if q["k"] == "detail":
+                self.detail.add(vid)
+        elif t == "out":
+            self.went_out.add(vid)
+
+
+def detail_to_out(b):
+    """(상세를 연 브라우저 중 같은 날 바깥 링크로 간 수, 상세를 연 브라우저 수)"""
+    return len(b.detail & b.went_out), len(b.detail)
 
 
 @dataclasses.dataclass
@@ -432,6 +469,96 @@ def summarize_budget(rows, last_update_epoch, window_end):
     return BudgetSummary(False, {}, 0, 0, f"그날 행이 없고 마지막 갱신이 {last} — 호출 0인지 동기화 멈춤인지 모름")
 
 
+# ---------- 브라우저 ID 파일(DAU·MAU·재이용) ----------
+# --id-store <경로>: 날마다 '날짜<TAB>#ok<TAB>활성 수' 상태 줄과 '날짜<TAB>활성 ID' 줄. cron 감싸개만 준다(root 600).
+# 상태 줄이 없는 날 = 수집 누락, '#ok 0' = 활성 0명. 처리방침의 '방문자 번호와 이용 날짜 35일 뒤 삭제'가 이 파일이다
+
+ID_STORE_KEEP_DAYS = 35  # 30일 MAU + 여유
+ID_STORE_OK = "#ok"
+MAU_DAYS = 30
+
+
+@dataclasses.dataclass
+class VisitorHistory:
+    returning: int = 0  # 오늘 DAU ID 중 이전 30일(#ok인 날)에도 활성이었던 수
+    prior_days: int = 0  # 이전 30일 중 #ok인 날 수
+    mau: int = None  # 최근 30일(오늘 포함) 활성 ID의 고유 수. ID 수집 전이면 None
+    mau_days: int = 0  # 그 30일 중 #ok인 날 수
+    not_written: str = ""  # 그날 기록을 쓰지 않은 이유(수집 시작 전이면 빈 값)
+
+
+def read_id_store(path):
+    """{날짜: 활성 ID 집합} — 상태 줄이 있는 날만. 파일이 없으면 빈 dict"""
+    ok, ids = set(), collections.defaultdict(set)
+    try:
+        f = open(path, encoding="utf-8")
+    except FileNotFoundError:
+        return {}
+    with f:
+        for line in f:
+            parts = line.rstrip("\n").split("\t")
+            try:
+                day = dt.date.fromisoformat(parts[0])
+            except ValueError:
+                continue
+            if len(parts) == 3 and parts[1] == ID_STORE_OK:
+                ok.add(day)
+            elif len(parts) == 2 and VISITOR_ID_RE.fullmatch(parts[1]):
+                ids[day].add(parts[1])
+    return {d: ids.get(d, set()) for d in ok}
+
+
+def write_id_store(path, days):
+    """임시 파일(600)에 다 쓴 뒤 바꿔 넣는다 — 도중에 죽어도 옛 파일이 온전히 남는다"""
+    folder = os.path.dirname(os.path.abspath(path))
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".active-ids.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            for d in sorted(days):
+                f.write(f"{d}\t{ID_STORE_OK}\t{len(days[d])}\n")
+                f.writelines(f"{d}\t{v}\n" for v in sorted(days[d]))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
+
+
+def apply_id_store(rep, path):
+    """그날 활성 ID를 파일에 쓰고(온전히 읽은 날만) 파일로 MAU·재이용을 센다.
+    - 접근 로그를 온전히 읽지 못한 날(수집 안 됨·일부만)은 쓰지 않는다 — 다시 돌릴 때 정상 기록을 덮지 않게
+    - 파일에 #ok 날이 아직 없으면 그날 ID 있는 신호가 있을 때만 쓴다 — 화면이 ID를 보내기 전 날이 '활성 0명'으로 남지 않게
+    - 35일 지난 줄은 쓰지 않는 날에도 지운다"""
+    days = read_id_store(path)
+    b = rep.access.beacon if rep.access else None
+    complete = _ok(rep, "Nginx 접근 로그") and "Nginx 접근 로그" not in rep.partial
+    hist = VisitorHistory()
+    changed = False
+    if not complete:
+        hist.not_written = "그날 접근 로그를 다 읽지 못해 쓰지 않음(다시 돌리면 그날만 씀)"
+    elif days or b.visitors:
+        days[rep.day] = set(b.active)
+        changed = True
+    oldest = max([rep.day, *days]) - dt.timedelta(days=ID_STORE_KEEP_DAYS - 1)
+    if any(d < oldest for d in days):
+        days = {d: v for d, v in days.items() if d >= oldest}
+        changed = True
+    if changed:
+        write_id_store(path, days)
+    if b is None:
+        return hist
+    prior = [v for d, v in days.items() if rep.day - dt.timedelta(days=MAU_DAYS) <= d < rep.day]
+    recent = [v for d, v in days.items() if rep.day - dt.timedelta(days=MAU_DAYS - 1) <= d <= rep.day]
+    hist.prior_days, hist.mau_days = len(prior), len(recent)
+    hist.returning = len(b.active & set().union(*prior))
+    if recent or b.active:
+        hist.mau = len(b.active.union(*recent))
+    return hist
+
+
 # ---------- 보고 ----------
 
 SOURCES = ("Nginx 접근 로그", "Nginx 오류 로그", "앱 로그", "DB", "액추에이터")
@@ -449,11 +576,13 @@ class Report:
     partial: dict = dataclasses.field(default_factory=dict)  # 원천 → 못 읽은 파일(값이 실제보다 적을 수 있음)
     sync_events: list = None  # 그날 0시부터 지금까지 동기화 실패·종료 때 미반영·앱 시작·정상 종료 로그. None이면 못 읽음
     sync_events_error: str = ""
+    id_store: str = None  # --id-store 경로(없으면 MAU·재이용은 모름)
+    visitors: VisitorHistory = None
 
 
-def build_report(day, sources):
+def build_report(day, sources, id_store=None):
     start, end = day_window(day)
-    rep = Report(day)
+    rep = Report(day, id_store=id_store)
 
     def collect(name, fn):
         try:
@@ -489,6 +618,8 @@ def build_report(day, sources):
     except Exception as e:
         rep.sync_events, rep.sync_events_error = None, f"{type(e).__name__}: {e}"
     _check_budget(rep)
+    if id_store:
+        rep.visitors = collect("ID 파일", lambda: apply_id_store(rep, id_store))
     return rep
 
 
@@ -618,7 +749,13 @@ def summary_line(rep):
         box = _search_box(rep)
         parts.append("검색 모름" if box is None else f"검색 {box[0]}(0건 {box[1]})")
     if a_ok:
-        parts.append(f"새 브라우저 {rep.access.beacon.buckets['new']}")
+        b = rep.access.beacon
+        if b.visitors or not b.no_id:
+            parts += [f"방문 {len(b.visitors)}", f"DAU {len(b.active)}"]
+        else:  # 화면이 ID를 보내기 전
+            parts.append(f"ID 없는 신호 {b.no_id}")
+        if rep.visitors and rep.visitors.mau is not None:
+            parts.append(f"MAU {rep.visitors.mau}")
         if detail := rep.access.latency.get("상세"):
             parts.append(f"상세 p95 {percentile(detail, 0.95):.2f}초")
         parts.append(f"5xx {rep.access.status_5xx}")
@@ -677,6 +814,8 @@ def render(rep, show_zero_queries=False):
             out.append(f"  {name}: 일부만 — 못 읽은 파일 {rep.partial[name]}, 값이 실제보다 적을 수 있음")
         else:
             out.append(f"  {name}: 정상")
+    if rep.id_store:
+        out.append(f"  ID 파일: {MISSING} — {rep.missing['ID 파일']}" if "ID 파일" in rep.missing else "  ID 파일: 정상")
     out.append("")
 
     out.append("[얼마나 썼나] Nginx 접근 로그, 헬스 체크 제외, 사람·봇 구분 없음")
@@ -695,12 +834,26 @@ def render(rep, show_zero_queries=False):
         out.append(f"  {MISSING}")
     out.append("")
 
-    out.append("[방문] 비컨 /ev — 광고 차단기·인앱 브라우저는 빠져 하한")
+    out.append("[방문] 비컨 /ev의 브라우저 ID — 관측된 고유 브라우저(광고 차단·통계 끔은 빠지고, 한 사람의 여러 브라우저는 따로 셈)")
     if _ok(rep, "Nginx 접근 로그"):
-        b = rep.access.beacon
-        buckets = ", ".join(f"{VISIT_BUCKETS.get(k, OTHER)} {b.buckets[k]}"
-                            for k in (*VISIT_BUCKETS, OTHER) if b.buckets[k])
-        out.append(f"  탭 열림 {b.visits}" + (f": {buckets}" if buckets else "") + f" / 내 도서관 설정 있음 {b.with_lib}")
+        b, h = rep.access.beacon, rep.visitors
+        line = f"  방문 {len(b.visitors)} · DAU(검색 또는 상세) {len(b.active)}"
+        if h:
+            line += f" — 그중 이전 30일에도 이용 {h.returning} (이전 30일 중 기록 {h.prior_days}일)"
+        out.append(line)
+        if not rep.id_store:
+            out.append("  MAU·재이용: 모름(--id-store 없이 돌림)")
+        elif h is None:
+            out.append(f"  MAU·재이용: {MISSING}(ID 파일)")
+        elif h.mau is None:
+            out.append("  MAU: ID 수집 전(화면이 ID를 보낸 날부터 센다)")
+        else:
+            out.append(f"  MAU(최근 30일, 같은 기준) {h.mau} ({MAU_DAYS}일 중 {h.mau_days}일 집계)")
+        if h and h.not_written:
+            out.append(f"  ID 파일: {h.not_written}")
+        moved, opened = detail_to_out(b)
+        out.append(f"  상세 → 바깥 이동 {moved}/{opened} / 내 도서관 설정 있는 브라우저 {len(b.with_lib)}"
+                   f" / ID 없는 신호 {b.no_id}")
         outs = ", ".join(f"{OUT_KINDS.get(k, OTHER)} {n}"
                          + (f"(요약 칸 {b.outs_from_summary[k]})" if b.outs_from_summary[k] else "")
                          for k, n in b.outs.most_common())
@@ -958,18 +1111,19 @@ class ServerSources:
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description="CheckBook 첫 주 지표(하루, KST). 읽기만 한다")
+    p = argparse.ArgumentParser(description="CheckBook 첫 주 지표(하루, KST). 읽기만 한다(--id-store 파일만 쓴다)")
     p.add_argument("--date", type=dt.date.fromisoformat, help="YYYY-MM-DD(KST). 기본 어제")
     p.add_argument("--nginx-log-dir", default="/var/log/nginx")
     p.add_argument("--env-file", default=os.environ.get("CHECKBOOK_ENV_FILE", "/opt/checkbook/.env"))
     p.add_argument("--deploy-dir", default=CURRENT_DEPLOY_DIR if os.path.isdir(CURRENT_DEPLOY_DIR) else LOCAL_DEPLOY_DIR,
                    help="DB에 붙을 compose 파일이 있는 폴더(기본: 서비스 중인 릴리스)")
     p.add_argument("--slack-webhook-file", help="Slack Incoming Webhook 주소 한 줄이 든 파일(root 600). 보고서를 다 찍은 뒤 보낸다")
+    p.add_argument("--id-store", help="날짜별 활성 브라우저 ID 파일(root 600, 35일). cron 감싸개만 준다 — 그날 기록을 바꿔 쓴다")
     p.add_argument("--zero-queries", action="store_true",
                    help="0건 검색어를 화면에 찍는다(사용자 입력이라 cron·Slack에는 쓰지 않는다)")
     args = p.parse_args(argv)
     day = args.date or (dt.datetime.now(KST).date() - dt.timedelta(days=1))
-    rep = build_report(day, ServerSources(args.nginx_log_dir, args.env_file, args.deploy_dir))
+    rep = build_report(day, ServerSources(args.nginx_log_dir, args.env_file, args.deploy_dir), id_store=args.id_store)
     # 파일(감싸개가 stdout을 받는다)을 먼저 다 쓴다 — 전송이 어떻게 끝나든 보고서는 남는다
     print(render(rep, show_zero_queries=args.zero_queries), flush=True)
     code = 1 if rep.missing or rep.partial else 0
