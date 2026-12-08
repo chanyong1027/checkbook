@@ -117,6 +117,13 @@ tasks.register('diagnosisTest', Test) {
 	useJUnitPlatform {
 		includeTags 'diagnosis'
 	}
+	// 12-09에 옛 통합 검색 구조(부모 작업이 도서관 20곳을 같은 풀에 넣음)를 재현하던 시험 클래스 2개를 지웠다 — 그 구조가 없어졌다.
+	// 배치 API 구조로 다시 만들 때까지 0개다. 0개로 초록이 되지 않게 postgresTest와 같은 검사를 둔다(수동 실행은 실패가 맞다)
+	afterSuite { desc, result ->
+		if (desc.parent == null && result.testCount == 0) {
+			throw new GradleException('diagnosisTest가 시험을 하나도 돌리지 않았다 — @Tag("diagnosis") 시험이 없다(12-09 정리, 배치 구조로 다시 만들 것)')
+		}
+	}
 }
 
 tasks.register('contractTest', Test) {

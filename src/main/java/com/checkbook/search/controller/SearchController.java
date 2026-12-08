@@ -28,12 +28,11 @@ public class SearchController {
     /**
      * q는 ISBN(키워드는 400). title·author·publisher·cover는 프런트가 이미 가진 후보 정보(힌트)로 선택 사항이다.
      * 힌트가 무효해도 400을 내지 않는다(서비스가 없는 것으로 처리) — 그래서 여기서 길이 제약을 걸지 않는다.
+     * 좌표는 받지 않는다. 공공도서관은 배치 API가 맡는다(D7-1). 옛 호출자가 lat·lon을 붙여도 무시하고 200이다.
      */
     @GetMapping("/search")
     public ResponseEntity<SearchResponse> search(
             @RequestParam @NotBlank @Size(max = 200) String q,
-            @RequestParam(required = false) Double lat,
-            @RequestParam(required = false) Double lon,
             @RequestParam(required = false) String title,
             @RequestParam(required = false) String author,
             @RequestParam(required = false) String publisher,
@@ -42,7 +41,7 @@ public class SearchController {
         BookHint hint = title == null && author == null && publisher == null && cover == null
                 ? null
                 : new BookHint(title, author, publisher, cover);
-        return ResponseEntity.ok(searchService.search(q, lat, lon, hint));
+        return ResponseEntity.ok(searchService.search(q, hint));
     }
 
     @GetMapping("/off-stores")

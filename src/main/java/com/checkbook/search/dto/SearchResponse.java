@@ -1,6 +1,5 @@
 package com.checkbook.search.dto;
 
-import com.checkbook.publiclibrary.dto.PublicLibraryInfo;
 import com.checkbook.search.dto.IdentificationResult.Source;
 import com.checkbook.search.dto.IdentificationResult.Yes24Status;
 
@@ -9,7 +8,6 @@ import java.util.List;
 
 public record SearchResponse(
         BookInfo book,
-        List<PublicLibraryInfo> publicLibraries,
         UsedBookInfo usedBook,
         NewBookInfo newBook,
         SubscriptionInfo subscription,
@@ -46,9 +44,6 @@ public record SearchResponse(
             LocalDateTime searchedAt,
             List<SectionStatusDetail> sectionStatuses,
             List<FailureDetail> failures,
-            Integer publicLibraryTotal,
-            boolean publicLibraryHasMore,
-            Integer publicLibraryNextOffset,
             IdentificationInfo identification
     ) {
     }

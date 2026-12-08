@@ -5,9 +5,6 @@ import com.checkbook.common.exception.BusinessException;
 import com.checkbook.common.exception.ErrorCode;
 import com.checkbook.common.ratelimit.DailyBudgetExceededException;
 import com.checkbook.common.util.InputNormalizer;
-import com.checkbook.publiclibrary.dto.PublicLibraryAvailabilityPage;
-import com.checkbook.publiclibrary.dto.PublicLibraryInfo;
-import com.checkbook.publiclibrary.service.PublicLibraryAvailabilityService;
 import com.checkbook.search.dto.BookHint;
 import com.checkbook.search.dto.IdentificationResult.Source;
 import com.checkbook.search.dto.IdentificationResult;
@@ -45,8 +42,11 @@ import java.util.concurrent.TimeoutException;
  * 통합 검색. ISBN만 받는다(키워드는 400).
  * <ol>
  *   <li>식별(순차): YES24 1회, 실패·미발견이면 프런트 힌트. 비표준 코드는 YES24·도서관·중고를 부르지 않는다</li>
- *   <li>fan-out(전체 데드라인): 도서관(위치 있을 때), 밀리(책 정보가 있을 때). 중고는 외부 호출 없는 링크만 제공</li>
+ *   <li>fan-out(전체 데드라인): 밀리(책 정보가 있을 때). 중고는 외부 호출 없는 링크만 제공</li>
  * </ol>
+ * 공공도서관은 조회하지 않는다 — 화면이 배치 API(/api/public-libraries/availability/batch)로 따로 부른다(D7-1).
+ * 칸 상태만 남긴다: 화면이 NON_STANDARD_ISBN으로 위치 요청·요약 문구를 정한다. 정상 ISBN은 NO_LOCATION이다
+ * (이름은 옛 뜻이지만 하루 보고서·알림 시험·화면 타입이 이 값을 쓰므로 바꾸지 않는다).
  * 섹션 상태와 failures는 데드라인 뒤 각 작업의 상태를 한 번씩 읽어 함께 만든다. 그래서 FAILED 섹션에는
  * failures가 정확히 하나, SUCCESS·SKIPPED에는 없다(계약 2절). 늦게 끝난 작업이 목록을 바꾸지 못한다.
  */
@@ -59,7 +59,6 @@ public class SearchService {
 
     private final BookIdentificationService identificationService;
     private final MillieBookService millieBookService;
-    private final PublicLibraryAvailabilityService publicLibraryAvailabilityService;
     private final ExecutorService searchExecutor;
     private final MeterRegistry meterRegistry;
     private final SubscriptionSearchLinks subscriptionSearchLinks;
@@ -70,14 +69,12 @@ public class SearchService {
     public SearchService(
             BookIdentificationService identificationService,
             MillieBookService millieBookService,
-            PublicLibraryAvailabilityService publicLibraryAvailabilityService,
             @Qualifier("searchExecutor") ExecutorService searchExecutor,
             MeterRegistry meterRegistry,
             SubscriptionSearchLinks subscriptionSearchLinks
     ) {
         this.identificationService = identificationService;
         this.millieBookService = millieBookService;
-        this.publicLibraryAvailabilityService = publicLibraryAvailabilityService;
         this.searchExecutor = searchExecutor;
         this.meterRegistry = meterRegistry;
         this.subscriptionSearchLinks = subscriptionSearchLinks;
@@ -92,16 +89,13 @@ public class SearchService {
         }
     }
 
-    public SearchResponse search(String q, Double lat, Double lon, BookHint hint) {
-        validateLocation(lat, lon);
-
+    public SearchResponse search(String q, BookHint hint) {
         InputNormalizer.NormalizedQuery normalized = InputNormalizer.normalize(q);
         if (normalized.type() == InputNormalizer.QueryType.KEYWORD) {
             throw new BusinessException(ErrorCode.KEYWORD_NOT_SUPPORTED);
         }
         boolean standard = normalized.type() == InputNormalizer.QueryType.ISBN;
         String code = normalized.value();
-        boolean hasLocation = lat != null && lon != null;
 
         IdentificationResult identification = standard
                 ? identificationService.identify(code, hint)
@@ -109,22 +103,19 @@ public class SearchService {
         log.info("통합 검색: code={}, standard={}, source={}, yes24={}",
                 code, standard, identification.source(), identification.yes24());
 
-        // ---- fan-out (ISBN 기반 호출은 표준 ISBN일 때만) ----
-        CompletableFuture<PublicLibraryAvailabilityPage> publicFuture = standard && hasLocation
-                ? AsyncSubmit.submitSafely(() -> publicLibraryAvailabilityService.fetch(code, lat, lon, 0), searchExecutor)
-                : null;
+        // ---- fan-out ----
         IdentifiedBook book = identification.book();
         CompletableFuture<MillieAvailability> millieFuture = identification.source() != Source.NONE
                 ? AsyncSubmit.submitSafely(
                         () -> millieBookService.findAvailability(book, identification.hintBook()), searchExecutor)
                 : null;
 
-        awaitDeadline(publicFuture, millieFuture);
+        awaitDeadline(millieFuture);
 
         // ---- 섹션별 결과: 각 작업 상태를 한 번만 읽는다 ----
-        Section<PublicLibraryAvailabilityPage> library = !standard
-                ? Section.skipped(SearchSectionReason.NON_STANDARD_ISBN)
-                : !hasLocation ? Section.skipped(SearchSectionReason.NO_LOCATION) : failIfAllLibrariesFailed(Section.of(publicFuture));
+        Section<Void> library = Section.skipped(standard
+                ? SearchSectionReason.NO_LOCATION
+                : SearchSectionReason.NON_STANDARD_ISBN);
         Section<SearchResponse.UsedBookInfo> used = standard
                 ? Section.success(new SearchResponse.UsedBookInfo(
                         "https://www.aladin.co.kr/shop/UsedShop/wuseditemall.aspx?ISBN=" + code
@@ -144,37 +135,17 @@ public class SearchService {
         countSections(statuses);
         warnIfSectionsFailed(code, statuses, failures);
 
-        PublicLibraryAvailabilityPage publicPage = library.value();
-        List<PublicLibraryInfo> publicResults = publicPage != null ? publicPage.libraries() : List.of();
         MillieAvailability millieResult = millie.value() != null ? millie.value() : MillieAvailability.unavailable();
 
         return new SearchResponse(
                 new SearchResponse.BookInfo(book.title(), book.author(), book.isbn13(), book.publisher(), book.coverUrl()),
-                publicResults,
                 used.value(),
                 newBook.value(),
                 new SearchResponse.SubscriptionInfo(millieResult, subscriptionSearchLinks.forTitle(book.title())),
                 new SearchResponse.SearchMetadata(
                         LocalDateTime.now(), statuses, failures,
-                        publicPage != null ? publicPage.total() : null,
-                        publicPage != null && publicPage.hasMoreLibraries(),
-                        publicPage != null ? publicPage.nextOffset() : null,
                         new SearchResponse.IdentificationInfo(identification.source(), identification.yes24()))
         );
-    }
-
-    // 조회한 도서관이 모두 실패하면 빈 성공이 아니라 실패다 — 정보나루가 통째로 멈춘 것을 섹션 실패 지표·알림이 보게 한다
-    // (D7-0 결정 카드 3). 하루 예산 소진은 fetch가 예외로 알려 이미 SKIPPED. 더보기 API는 섹션이 없어 실패 수만 준다.
-    // 사유는 늘 UNAVAILABLE이다 — 도서관별 시간 초과(1.2s)·fan-out 창 초과도 fetch 안에서 '실패 수'로만 남아 원인을 구분하지 못한다.
-    // 가까운 몇 곳만 실패했을 수 있으니 페이지 값(전체 수·다음 위치)은 남겨 화면이 '더 보기'를 이어 가게 한다
-    private static Section<PublicLibraryAvailabilityPage> failIfAllLibrariesFailed(Section<PublicLibraryAvailabilityPage> section) {
-        PublicLibraryAvailabilityPage page = section.value();
-        if (section.status() != SearchSectionStatus.SUCCESS || page == null
-                || !page.libraries().isEmpty() || page.failedCount() == 0) {
-            return section;
-        }
-        return new Section<>(SearchSectionStatus.FAILED, SearchSectionReason.UNAVAILABLE, page,
-                "근처 도서관 " + page.failedCount() + "곳이 모두 응답하지 않음");
     }
 
     // 새 책은 YES24 결과로만 정한다(힌트 무관). 한도 거절은 우리가 호출하지 않았으면 SKIPPED, YES24가 거절했으면 FAILED
@@ -212,19 +183,6 @@ public class SearchService {
             Thread.currentThread().interrupt();
         } catch (ExecutionException e) {
             // 개별 실패는 섹션별로 읽는다
-        }
-    }
-
-    private void validateLocation(Double lat, Double lon) {
-        boolean latPresent = lat != null;
-        boolean lonPresent = lon != null;
-
-        if (latPresent != lonPresent) {
-            throw new BusinessException(ErrorCode.INVALID_LOCATION);
-        }
-
-        if (latPresent && (lat < -90 || lat > 90 || lon < -180 || lon > 180)) {
-            throw new BusinessException(ErrorCode.INVALID_LOCATION);
         }
     }
 

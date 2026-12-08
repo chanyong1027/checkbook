@@ -13,8 +13,6 @@ import java.util.Optional;
 
 public interface PublicLibraryRepository extends JpaRepository<PublicLibrary, Long> {
 
-    double[] SEARCH_RADIUS_KM_STEPS = {5.0, 20.0, 80.0, 320.0, 1280.0};
-
     Optional<PublicLibrary> findByLibCode(String libCode);
 
     boolean existsByLibCode(String libCode);
@@ -27,33 +25,11 @@ public interface PublicLibraryRepository extends JpaRepository<PublicLibrary, Lo
             double maxLon
     );
 
-    default List<PublicLibrary> findNearest(double lat, double lon, int limit) {
-        if (limit <= 0) {
-            return List.of();
-        }
-
-        List<PublicLibrary> candidates = List.of();
-        for (double radiusKm : SEARCH_RADIUS_KM_STEPS) {
-            candidates = findWithinBoundingBox(lat, lon, radiusKm);
-            if (candidates.size() >= limit) {
-                break;
-            }
-        }
-
-        return candidates.stream()
-                .sorted(Comparator
-                        .comparingDouble((PublicLibrary library) ->
-                                DistanceCalculator.km(lat, lon, library.getLat(), library.getLon()))
-                        .thenComparing(PublicLibrary::getLibCode))
-                .limit(limit)
-                .toList();
-    }
-
     /**
      * 기준점에서 직선거리 radiusKm 이내 기관을 거리순(동률은 libCode순)으로 돌려준다(D7-1 주변 탐색).
      * <p>
-     * 반경을 덮는 네모를 한 번 읽고 실제 거리로 거른다. 원이 네모 안에 들어가므로 {@link #findNearest}의
-     * "네모 안 후보가 limit개면 멈춤" 때문에 네모 밖의 더 가까운 기관을 빠뜨리는 일이 없다.
+     * 반경을 덮는 네모를 한 번 읽고 실제 거리로 거른다. 원이 네모 안에 들어가므로 네모 밖의 더 가까운 기관을
+     * 빠뜨리는 일이 없다(12-09에 지운 옛 findNearest는 "네모 안 후보가 limit개면 멈춤"이라 빠뜨릴 수 있었다).
      * 네모의 1도 = 111.0km 근사는 실제(약 111.19km)보다 작아 네모가 반경보다 조금 넓다 — 안전한 쪽 오차.
      */
     default List<PublicLibrary> findWithinRadius(double lat, double lon, double radiusKm) {

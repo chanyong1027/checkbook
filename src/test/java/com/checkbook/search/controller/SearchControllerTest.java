@@ -30,6 +30,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -74,10 +75,9 @@ class SearchControllerTest {
 
     @Test
     void searchWithIsbnReturns200WithReasonAndIdentification() throws Exception {
-        when(searchService.search(eq("9788994492032"), isNull(), isNull(), isNull()))
+        when(searchService.search(eq("9788994492032"), isNull()))
                 .thenReturn(new SearchResponse(
                         new SearchResponse.BookInfo("자바의 정석", "남궁성", "9788994492032", "도우출판", null),
-                        List.of(),
                         new SearchResponse.UsedBookInfo("https://www.aladin.co.kr/shop/UsedShop/wuseditemall.aspx?ISBN=9788994492032"),
                         new SearchResponse.NewBookInfo(32000, "https://www.yes24.com/product/goods/1"),
                         new SearchResponse.SubscriptionInfo(MillieAvailability.unavailable(), List.of()),
@@ -87,7 +87,7 @@ class SearchControllerTest {
                                                 SearchSection.PUBLIC_LIBRARY, SearchSectionStatus.SKIPPED, SearchSectionReason.NO_LOCATION),
                                         new SearchResponse.SectionStatusDetail(
                                                 SearchSection.NEW_BOOK, SearchSectionStatus.SUCCESS, null)),
-                                List.of(), null, false, null,
+                                List.of(),
                                 new SearchResponse.IdentificationInfo(
                                         IdentificationResult.Source.YES24, IdentificationResult.Yes24Status.FOUND))
                 ));
@@ -95,7 +95,11 @@ class SearchControllerTest {
         mockMvc.perform(get("/api/search").param("q", "9788994492032"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.book.title").value("자바의 정석"))
-                .andExpect(jsonPath("$.publicLibraries").isArray())
+                // 12-09: 공공도서관은 배치 API가 맡는다 — 통합 검색 응답에 목록·페이지 필드가 없다
+                .andExpect(jsonPath("$.publicLibraries").doesNotExist())
+                .andExpect(jsonPath("$.metadata.publicLibraryTotal").doesNotExist())
+                .andExpect(jsonPath("$.metadata.publicLibraryHasMore").doesNotExist())
+                .andExpect(jsonPath("$.metadata.publicLibraryNextOffset").doesNotExist())
                 .andExpect(jsonPath("$.newBook.price").value(32000))
                 .andExpect(jsonPath("$.usedBook.productUrl").value(
                         "https://www.aladin.co.kr/shop/UsedShop/wuseditemall.aspx?ISBN=9788994492032"))
@@ -112,7 +116,7 @@ class SearchControllerTest {
 
     @Test
     void searchPassesHintParamsToService() throws Exception {
-        when(searchService.search(any(), any(), any(), any())).thenReturn(emptyResponse());
+        when(searchService.search(any(), any())).thenReturn(emptyResponse());
 
         mockMvc.perform(get("/api/search")
                         .param("q", "9788994492032")
@@ -122,24 +126,24 @@ class SearchControllerTest {
                         .param("cover", "https://k.example/1.jpg"))
                 .andExpect(status().isOk());
 
-        verify(searchService).search("9788994492032", null, null,
+        verify(searchService).search("9788994492032",
                 new BookHint("자바의 정석", "남궁성", "도우출판", "https://k.example/1.jpg"));
     }
 
     @Test
     void searchWithoutHintParamsPassesNullHint() throws Exception {
-        when(searchService.search(any(), any(), any(), any())).thenReturn(emptyResponse());
+        when(searchService.search(any(), any())).thenReturn(emptyResponse());
 
         mockMvc.perform(get("/api/search").param("q", "9788994492032"))
                 .andExpect(status().isOk());
 
-        verify(searchService).search("9788994492032", null, null, null);
+        verify(searchService).search("9788994492032", null);
     }
 
     // 힌트는 선택 기능이라 무효해도 400이 아니다 — 컨트롤러는 길이 제약 없이 넘기고 서비스가 판정한다
     @Test
     void searchWithOverlongHintIsNotRejected() throws Exception {
-        when(searchService.search(any(), any(), any(), any())).thenReturn(emptyResponse());
+        when(searchService.search(any(), any())).thenReturn(emptyResponse());
 
         mockMvc.perform(get("/api/search")
                         .param("q", "9788994492032")
@@ -149,7 +153,7 @@ class SearchControllerTest {
 
     @Test
     void searchWithKeywordReturns400KeywordNotSupported() throws Exception {
-        when(searchService.search(eq("자바"), any(), any(), any()))
+        when(searchService.search(eq("자바"), any()))
                 .thenThrow(new BusinessException(ErrorCode.KEYWORD_NOT_SUPPORTED));
 
         mockMvc.perform(get("/api/search").param("q", "자바"))
@@ -164,25 +168,21 @@ class SearchControllerTest {
                 .andExpect(jsonPath("$.code").value("INVALID_SEARCH_KEYWORD"));
     }
 
+    // 12-09에 좌표 파라미터를 뺐다 — 옛 호출자가 붙여 보내도(형식이 틀려도, 한쪽만이어도) 400이 아니라 무시하고 200이다
     @Test
-    void searchInvalidLatTypeReturns400() throws Exception {
+    void searchIgnoresLegacyLocationParams() throws Exception {
+        when(searchService.search(any(), any())).thenReturn(emptyResponse());
+
         mockMvc.perform(get("/api/search")
-                        .param("q", "자바")
+                        .param("q", "9788994492032")
                         .param("lat", "not-a-number"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("INVALID_LOCATION"));
-    }
-
-    @Test
-    void searchOnlyLatProvidedReturns400() throws Exception {
-        when(searchService.search(any(), any(), isNull(), any()))
-                .thenThrow(new BusinessException(ErrorCode.INVALID_LOCATION));
-
+                .andExpect(status().isOk());
         mockMvc.perform(get("/api/search")
-                        .param("q", "자바")
+                        .param("q", "9788994492032")
                         .param("lat", "37.5665"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.code").value("INVALID_LOCATION"));
+                .andExpect(status().isOk());
+
+        verify(searchService, times(2)).search("9788994492032", null);
     }
 
     @Test
@@ -267,9 +267,9 @@ class SearchControllerTest {
     private static SearchResponse emptyResponse() {
         return new SearchResponse(
                 new SearchResponse.BookInfo(null, null, "9788994492032", null, null),
-                List.of(), null, null,
+                null, null,
                 new SearchResponse.SubscriptionInfo(MillieAvailability.unavailable(), List.of()),
-                new SearchResponse.SearchMetadata(LocalDateTime.now(), List.of(), List.of(), null, false, null,
+                new SearchResponse.SearchMetadata(LocalDateTime.now(), List.of(), List.of(),
                         new SearchResponse.IdentificationInfo(
                                 IdentificationResult.Source.NONE, IdentificationResult.Yes24Status.NOT_FOUND)));
     }

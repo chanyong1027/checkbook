@@ -50,7 +50,8 @@ class AsyncSubmitTest {
 
     @Test
     void 작업을_끝낸_풀_스레드에서_도는_exceptionally에서도_ID가_보인다() throws Exception {
-        // PublicLibraryAvailabilityService의 "bookExist 호출 실패" 경고가 이 경로다. 작업(Supplier)만 감싸면 여기서 ID가 사라진다
+        // 풀 스레드에서 도는 후속 단계(옛 도서관 조회의 "bookExist 호출 실패" 경고가 이 경로였다, 12-09 삭제).
+        // 작업(Supplier)만 감싸면 여기서 ID가 사라진다 — 후속 단계를 다시 붙일 때를 위해 지킨다
         ExecutorService pool = singleThreadPool("pool-");
         MDC.put(KEY, "request-a");
         AtomicReference<String> thread = new AtomicReference<>();
