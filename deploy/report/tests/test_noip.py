@@ -69,6 +69,14 @@ class ConvertTest(unittest.TestCase):
         out = noip.convert(line(target=b"/ev?t=act&k=search&id=hello-world"))
         self.assertNotIn(b"hello-world", out)
 
+    def test_ID가_여러_번_실려도_모두_바꾼다(self):
+        out = noip.convert(line(target=b"/ev?t=act&id=" + VID + b"&id=" + VID.replace(b"0001", b"0002")))
+        self.assertNotIn(b"4000-8000", out)
+
+    def test_사용자_에이전트_안의_요청_흉내는_건드리지_않는다(self):
+        before = line(target=b"/api/x").replace(b'"Mozilla/5.0"', b'"x\\x22POST /ev?id=keepme"')
+        self.assertIn(b"id=keepme", noip.convert(before))
+
     def test_빈_ID는_그대로(self):
         out = noip.convert(line(target=b"/ev?t=act&k=search&id=&x=1"))
         self.assertIn(b"id=&x=1", out)

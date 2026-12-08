@@ -54,9 +54,11 @@ ISBN=9791190000001                       # 합성 값
 VID=00000000-0000-4000-8000-000000000001 # 합성 값
 SITE=https://checkbook.site
 : >/tmp/requests  # 보낸 요청 수(req는 $( )로 불려 셸 변수로는 못 센다)
-req() {  # req <경로> <Referer> → 상태 코드
+req() {  # req <경로> <Referer> [메서드] → 상태 코드. 비컨은 화면처럼 POST(sendBeacon)로 보낸다
   echo >>/tmp/requests
-  curl -sk -o /dev/null -w '%{http_code}' --resolve checkbook.site:443:127.0.0.1 -H "Referer: $2" "${SITE}$1"
+  local method="${3:-$([[ "$1" == /ev* ]] && echo POST || echo GET)}"
+  curl -sk -o /dev/null -w '%{http_code}' --resolve checkbook.site:443:127.0.0.1 -X "${method}" \
+    -H "Referer: $2" "${SITE}$1"
 }
 line_for() { grep -F "$1" "${ACCESS}" || true; }  # 그 요청 줄을 담은 접근 로그 줄
 
@@ -69,7 +71,7 @@ line="$(line_for "/ev?t=act&k=detail")"
 [[ "${line}" == *"\"${SITE}/book\" "* ]] && pass "Referer는 /book까지" || fail "Referer가 /book으로 줄지 않음: ${line}"
 [[ "${line}" == *"id=${VID}"* ]] && pass "요청 줄(쿼리)은 그대로" || fail "요청 줄이 바뀜: ${line}"
 # 보고서(deploy/report/first_week_report.py ACCESS_RE·RT_RE)가 읽는 모양: combined 뒤에 rt= urt=
-[[ "${line}" =~ ^[^\ ]+\ -\ -\ \[[^]]+\]\ \"GET\ /ev\?[^\"]*\ HTTP/[0-9.]+\"\ 204\ [0-9]+\ \"[^\"]*\"\ \"[^\"]*\"\ rt=[0-9.]+\ urt=-$ ]] \
+[[ "${line}" =~ ^[^\ ]+\ -\ -\ \[[^]]+\]\ \"POST\ /ev\?[^\"]*\ HTTP/[0-9.]+\"\ 204\ [0-9]+\ \"[^\"]*\"\ \"[^\"]*\"\ rt=[0-9.]+\ urt=-$ ]] \
   && pass "combined + rt= urt= 모양" || fail "줄 모양이 다름: ${line}"
 
 echo "[다른 화면에서 보낸 비컨 — Referer 그대로]"
@@ -84,7 +86,7 @@ rejected=0
 for i in $(seq 1 30); do
   [[ "$(req "/ev?t=out&k=map&id=${VID}&n=${i}" "${SITE}/book/${ISBN}")" == 429 ]] && rejected=$((rejected + 1))
 done
-logged_429="$(grep -F '"GET /ev?t=out&k=map' "${ACCESS}" | grep -c '" 429 ' || true)"
+logged_429="$(grep -F '"POST /ev?t=out&k=map' "${ACCESS}" | grep -c '" 429 ' || true)"
 (( rejected > 0 )) && pass "429 ${rejected}건 발생" || fail "429가 나지 않음(시험 조건이 안 맞음)"
 [[ "${logged_429}" == "${rejected}" ]] && pass "429도 접근 로그에 한 줄씩(${logged_429})" \
   || fail "429 응답 ${rejected}건인데 접근 로그 429 줄 ${logged_429}"
@@ -101,6 +103,11 @@ req "/api/off-stores?lat=37.123456&lng=127.123456&mode=NEARBY" "${SITE}/" >/dev/
 line="$(line_for "/api/off-stores")"
 [[ "${line}" == *'"GET /api/off-stores HTTP/'* && "${line}" == *" lo=gps" && "${line}" != *37.123456* ]] \
   && pass "좌표 경로 줄은 쿼리 없이 lo=" || fail "좌표 경로 줄 모양이 바뀜: ${line}"
+
+echo "[다른 경로의 요청 제한 거절은 오류 로그에 그대로 — 위 '없음' 확인이 로그가 아예 안 써져서 통과한 게 아니다]"
+for i in $(seq 1 15); do req "/api/search?q=limit${i}" "${SITE}/" >/dev/null; done
+grep -q 'limiting requests, excess: .* by zone "checkbook_search"' "${ERRORS}" \
+  && pass "/api/search 거절 줄이 오류 로그에 있음" || fail "/api/search 거절 줄이 오류 로그에 없음(오류 로그가 꺼졌나)"
 
 echo "[접근 로그 줄 수]"
 total="$(grep -c . "${ACCESS}" || true)"

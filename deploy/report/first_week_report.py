@@ -25,7 +25,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -511,12 +510,19 @@ def read_id_store(path):
     return {d: ids.get(d, set()) for d in ok}
 
 
+def _id_store_tmp(path):
+    # 이름을 고정한다 — 쓰다 죽어(SIGKILL·재부팅) 남아도 다음 실행이 지우므로 ID가 35일 넘게 남지 않는다
+    return path + ".tmp"
+
+
 def write_id_store(path, days):
     """임시 파일(600)에 다 쓴 뒤 바꿔 넣는다 — 도중에 죽어도 옛 파일이 온전히 남는다"""
     folder = os.path.dirname(os.path.abspath(path))
     os.makedirs(folder, mode=0o700, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=".active-ids.")
+    tmp = _id_store_tmp(path)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
+        os.fchmod(fd, 0o600)  # 이미 있던 파일이면 mode 인자가 안 걸린다
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             for d in sorted(days):
                 f.write(f"{d}\t{ID_STORE_OK}\t{len(days[d])}\n")
@@ -533,8 +539,11 @@ def write_id_store(path, days):
 def apply_id_store(rep, path):
     """그날 활성 ID를 파일에 쓰고(온전히 읽은 날만) 파일로 MAU·재이용을 센다.
     - 접근 로그를 온전히 읽지 못한 날(수집 안 됨·일부만)은 쓰지 않는다 — 다시 돌릴 때 정상 기록을 덮지 않게
-    - 파일에 #ok 날이 아직 없으면 그날 ID 있는 신호가 있을 때만 쓴다 — 화면이 ID를 보내기 전 날이 '활성 0명'으로 남지 않게
-    - 35일 지난 줄은 쓰지 않는 날에도 지운다"""
+    - 파일에 #ok 날이 아직 없으면 그날 활성(act) ID가 있을 때만 쓴다 — 화면이 ID를 보내기 전 날이 '활성 0명'으로 남지
+      않게. 머지 뒤 손으로 보낸 확인용 visit 하나로 시작되지 않도록 visit·out이 아니라 act로 본다
+    - 35일 지난 줄과 쓰다 남은 임시 파일은 쓰지 않는 날에도 지운다"""
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(_id_store_tmp(path))
     days = read_id_store(path)
     b = rep.access.beacon if rep.access else None
     complete = _ok(rep, "Nginx 접근 로그") and "Nginx 접근 로그" not in rep.partial
@@ -542,7 +551,7 @@ def apply_id_store(rep, path):
     changed = False
     if not complete:
         hist.not_written = "그날 접근 로그를 다 읽지 못해 쓰지 않음(다시 돌리면 그날만 씀)"
-    elif days or b.visitors:
+    elif days or b.active:
         days[rep.day] = set(b.active)
         changed = True
     oldest = max([rep.day, *days]) - dt.timedelta(days=ID_STORE_KEEP_DAYS - 1)
@@ -758,7 +767,8 @@ def summary_line(rep):
         else:  # 화면이 ID를 보내기 전
             parts.append(f"ID 없는 신호 {b.no_id}")
         if rep.visitors and rep.visitors.mau is not None:
-            parts.append(f"MAU {rep.visitors.mau}")
+            h = rep.visitors
+            parts.append(f"MAU {h.mau}" + (f"({h.mau_days}일)" if h.mau_days < MAU_DAYS else ""))
         if detail := rep.access.latency.get("상세"):
             parts.append(f"상세 p95 {percentile(detail, 0.95):.2f}초")
         parts.append(f"5xx {rep.access.status_5xx}")

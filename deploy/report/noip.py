@@ -36,8 +36,10 @@ def open_any(path):
     return gzip.open(path, "rb") if path.endswith(".gz") else open(path, "rb")
 
 
-# 요청 줄이 비컨(/ev)일 때 그 쿼리 안의 id= 값. Referer·다른 경로의 쿼리는 건드리지 않는다
-BEACON_ID_RE = re.compile(rb'(?<=")([A-Z]+ /ev\?[^ "]*?(?<=[?&])id=)([^&\s"]+)')
+# 요청 줄(따옴표 바로 뒤 첫 칸)이 비컨(/ev)일 때 그 쿼리의 id= 값(여럿이면 모두). Referer·다른 경로의 쿼리는 건드리지 않는다.
+# 사용자 에이전트·Referer 안의 따옴표는 Nginx가 \x22로 바꿔 남기므로 요청 줄 흉내를 내지 못한다
+BEACON_REQUEST_RE = re.compile(rb'(?<=")[A-Z]+ /ev\?[^ "]*')
+BEACON_ID_RE = re.compile(rb'(?<=[?&])id=([^&]+)')
 
 
 def _hash(day, value):
@@ -50,7 +52,8 @@ def convert(line):
         return line
     day = rest.split(b"[", 1)[1][:11] if b"[" in rest else b""  # 28/Nov/2026
     # ID는 앞에 'id='를 붙여 해시한다 — 같은 소금이라도 IP와 같은 값이 같은 해시가 되지 않게
-    rest = BEACON_ID_RE.sub(lambda m: m[1] + _hash(day, b"id=" + m[2]), rest, count=1)
+    rest = BEACON_REQUEST_RE.sub(
+        lambda req: BEACON_ID_RE.sub(lambda m: b"id=" + _hash(day, b"id=" + m[1]), req[0]), rest, count=1)
     return _hash(day, ip) + b" " + rest
 
 

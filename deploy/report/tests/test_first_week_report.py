@@ -774,9 +774,20 @@ class IdStoreTest(unittest.TestCase):
         self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
         self.assertEqual(os.stat(os.path.dirname(self.path)).st_mode & 0o777, 0o700)
 
-    def test_홈만_본_브라우저만_있어도_수집은_시작한다(self):
-        self.run_day(id_day(1, visitors=[3]))
-        self.assertEqual(self.stored(), f"{DAY}\t#ok\t0\n")
+    def test_수집은_활성_ID가_처음_온_날부터_시작한다(self):
+        # 머지 뒤 확인용으로 손으로 보낸 visit·out 하나가 수집을 시작해 그 뒤 날을 '0명'으로 남기지 않게
+        self.run_day(id_day(1, visitors=[3]) + [ev(f"t=out&k=map&id={vid(4)}")])
+        self.assertFalse(os.path.exists(self.path))
+        self.run_day(id_day(1, active=[1]))
+        self.assertTrue(os.path.exists(self.path))
+
+    def test_쓰다_남은_임시_파일은_다음_실행이_지운다(self):
+        os.makedirs(os.path.dirname(self.path))
+        left = self.path + ".tmp"
+        with open(left, "w") as f:
+            f.write(f"{DAY}\t{vid(9)}\n")
+        self.run_day([ev("t=visit&lib=0")])  # 수집 전이라 본 파일은 쓰지 않는 날에도
+        self.assertFalse(os.path.exists(left))
 
     def test_시작한_뒤로는_활성_0명인_날도_ok_0으로_남긴다(self):
         self.seed({DAY - dt.timedelta(days=1): [1]})
@@ -828,7 +839,7 @@ class IdStoreTest(unittest.TestCase):
         rep = self.run_day(id_day(1, active=[3, 4]))
         h = rep.visitors
         self.assertEqual((h.mau, h.mau_days), (3, 3))  # ID 1·3·4, 29일 전·3일 전·오늘
-        self.assertIn("MAU 3", r.summary_line(rep))
+        self.assertIn("MAU 3(3일)", r.summary_line(rep))  # 30일이 안 찼으면 며칠치인지 붙인다
         self.assertIn("MAU(최근 30일, 같은 기준) 3 (30일 중 3일 집계)", r.render(rep))
 
     def test_이전_30일에도_이용은_오늘_DAU_중_이전_30일_기록에_있는_ID(self):
