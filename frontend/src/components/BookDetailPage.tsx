@@ -28,6 +28,7 @@ import { DetailSection, ExternalButton, GroupHeading, SectionNotice, SectionSkel
 import { elibSiteStatus, summarizeELibraries } from './detail/summary'
 import { isSafeUrl } from '../utils/url'
 import { isValidIsbn13 } from '../utils/isbn'
+import { sendActivity } from '../utils/beacon.ts'
 import { isEbookCode, showsSection, type DetailSectionId } from '../utils/ebook.ts'
 import { FeedbackButton } from './feedback/FeedbackButton'
 
@@ -157,6 +158,11 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
     document.getElementById('elibrary-title')?.focus({ preventScroll: true })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [elibLoading, savedElibKey])
+
+  // 활성 신호: 상세를 열 때마다 한 번(공유 링크로 바로 온 경우 포함). ISBN은 싣지 않는다
+  useEffect(() => {
+    sendActivity('detail')
+  }, [isbn13])
 
   // --- API calls with race guard ---
 

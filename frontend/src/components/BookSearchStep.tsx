@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { searchBooks } from '../api'
 import { toUserMessage } from '../api/errors.ts'
+import { sendActivity } from '../utils/beacon.ts'
 import type { BookCandidate } from '../types'
 import {
   FORMAT_FILTER_KEY,
@@ -247,6 +248,7 @@ export function BookSearchStep({ onSelect }: Props) {
     formatFilterRef.current = carried
     setFormatFilter(carried)
     try {
+      sendActivity('search') // 활성 신호. 검색어는 싣지 않는다
       const res = await searchBooks(q.trim(), 1, PAGE_SIZE)
       if (searchRequestRef.current !== requestId) return
       setResults(res.items)

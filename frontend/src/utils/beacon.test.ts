@@ -1,29 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ErrorFilter, beaconUrl, hasSavedLibraries, isOutKind, localDay, outParamsOf, rejectionMessage, visitBucket, visitParams } from './beacon.ts'
-
-test('재방문 구간: 처음이면 new, 그 뒤는 며칠 만인지', () => {
-  const today = '2026-12-10'
-  assert.equal(visitBucket(null, today), 'new')
-  assert.equal(visitBucket('2026-12-10', today), '0d')
-  assert.equal(visitBucket('2026-12-09', today), '1d')
-  assert.equal(visitBucket('2026-12-08', today), '7d')
-  assert.equal(visitBucket('2026-12-03', today), '7d')
-  assert.equal(visitBucket('2026-12-02', today), '30d')
-  assert.equal(visitBucket('2026-11-10', today), '30d')
-  assert.equal(visitBucket('2026-11-09', today), 'old')
-  // 기기 시계가 뒤로 가도 '오늘'로 본다
-  assert.equal(visitBucket('2026-12-11', today), '0d')
-})
-
-test('재방문 구간: 저장값이 깨졌으면 na', () => {
-  assert.equal(visitBucket('garbage', '2026-12-10'), 'na')
-  assert.equal(visitBucket('2026-1-5', '2026-12-10'), 'na')
-})
-
-test('로컬 날짜는 YYYY-MM-DD', () => {
-  assert.equal(localDay(new Date(2026, 0, 5, 23, 59)), '2026-01-05')
-})
+import {
+  ErrorFilter, NO_STATS_KEY, SEND_VISITOR_ID, actParams, beaconUrl, dropFirstDay, hasSavedLibraries, isOutKind, outParamsOf, outgoing,
+  forgetIdIfNotSending, rejectionMessage, sendActivity, setStatsOff, statsOff, visitParams,
+} from './beacon.ts'
+import { VISITOR_ID_KEY } from './visitorId.ts'
 
 test('링크 종류는 정해 둔 값만 받는다', () => {
   assert.equal(isOutKind('yes24'), true)
@@ -96,22 +77,30 @@ function memoryStore(init: Record<string, string> = {}) {
   }
 }
 
-test('방문: 탭당 한 번, 처음이면 날짜를 남기고 다음 탭은 며칠 만인지', () => {
+test('방문: 탭당 한 번, 처음 온 뒤 구간(r=)은 싣지 않는다', () => {
   const local = memoryStore()
   const tab1 = memoryStore()
-  assert.deepEqual(visitParams(local, tab1, '2026-12-03'), { t: 'visit', r: 'new', lib: '0' })
-  assert.equal(visitParams(local, tab1, '2026-12-03'), null) // 같은 탭 새로고침
-  assert.equal(local.map.get('cb_first_day'), '2026-12-03')
-  assert.deepEqual(visitParams(local, memoryStore(), '2026-12-05'), { t: 'visit', r: '7d', lib: '0' })
+  assert.deepEqual(visitParams(local, tab1), { t: 'visit', lib: '0' })
+  assert.equal(visitParams(local, tab1), null) // 같은 탭 새로고침
+  assert.deepEqual(visitParams(local, memoryStore()), { t: 'visit', lib: '0' })
+  assert.equal(local.map.size, 0) // 첫 방문일을 남기지 않는다
+})
+
+test('켤 때 옛 첫 방문일(cb_first_day)을 지운다', () => {
+  const local = memoryStore({ cb_first_day: '2026-12-01', cb_vid: 'x' })
+  dropFirstDay(local)
+  assert.equal(local.map.has('cb_first_day'), false)
+  assert.equal(local.map.get('cb_vid'), 'x')
+  dropFirstDay(null) // 저장소가 없어도 던지지 않는다
 })
 
 test('방문: 내 도서관 설정이 있으면 lib=1이고 설정 저장소는 고치지 않는다', () => {
   const prefs = JSON.stringify({ version: 1, publicLibraries: [{ libCode: '111', name: 'x' }], eLibraryIds: [], referenceLibrary: null })
   const local = memoryStore({ checkbook_preferences_v1: prefs })
-  assert.equal(visitParams(local, memoryStore(), '2026-12-03')?.lib, '1')
+  assert.equal(visitParams(local, memoryStore())?.lib, '1')
   assert.equal(local.map.get('checkbook_preferences_v1'), prefs)
   const legacy = memoryStore({ checkbook_elib_ids: '[1,2]' })
-  assert.equal(visitParams(legacy, memoryStore(), '2026-12-03')?.lib, '1')
+  assert.equal(visitParams(legacy, memoryStore())?.lib, '1')
   assert.equal(legacy.map.get('checkbook_elib_ids'), '[1,2]') // 옛 값 옮기기는 앱이 한다
 })
 
@@ -121,10 +110,9 @@ test('방문: 저장소가 막히거나 던져도 신호는 만든다', () => {
     setItem: () => { throw new Error('SecurityError') },
     removeItem: () => {},
   }
-  assert.deepEqual(visitParams(null, null, '2026-12-03'), { t: 'visit', r: 'na', lib: '0' })
-  assert.deepEqual(visitParams(throwing, throwing, '2026-12-03'), { t: 'visit', r: 'na', lib: '0' })
-  assert.deepEqual(visitParams(memoryStore({ checkbook_preferences_v1: '{broken' }), memoryStore(), '2026-12-03'),
-    { t: 'visit', r: 'new', lib: '0' })
+  assert.deepEqual(visitParams(null, null), { t: 'visit', lib: '0' })
+  assert.deepEqual(visitParams(throwing, throwing), { t: 'visit', lib: '0' })
+  assert.deepEqual(visitParams(memoryStore({ checkbook_preferences_v1: '{broken' }), memoryStore()), { t: 'visit', lib: '0' })
 })
 
 test('오류: 우리 도메인을 앞에 붙인 다른 도메인 파일은 보내지 않는다', () => {
@@ -142,4 +130,145 @@ test('내 도서관 설정 판단은 설정 코드와 같은 순서: 새 키가 
   assert.equal(hasSavedLibraries(memoryStore({ checkbook_elib_ids: '[0,-1,"x"]' })), false)
   assert.equal(hasSavedLibraries(memoryStore({ checkbook_elib_ids: '[1,2,3,4,5,6]' })), true) // 5곳 넘어 고르는 중
   assert.equal(hasSavedLibraries(memoryStore()), false)
+})
+
+// 시험의 ID는 합성 값이다
+const ID = '11111111-1111-4111-8111-111111111111'
+const on = { gpc: false, sendId: true, newId: () => ID }
+
+test('ID: visit·act·out에는 싣고 err에는 싣지 않는다', () => {
+  const local = memoryStore()
+  assert.deepEqual(outgoing({ t: 'visit', lib: '0' }, local, on), { t: 'visit', lib: '0', id: ID })
+  assert.deepEqual(outgoing(actParams('search'), local, on), { t: 'act', k: 'search', id: ID })
+  assert.deepEqual(outgoing({ t: 'out', k: 'yes24' }, local, on), { t: 'out', k: 'yes24', id: ID })
+  assert.deepEqual(outgoing({ t: 'err', m: 'TypeError: x' }, local, on), { t: 'err', m: 'TypeError: x' })
+  // 서버는 원문 키 id=의 첫 값을 읽는다
+  assert.equal(beaconUrl(outgoing(actParams('detail'), local, on)!), `/ev?t=act&k=detail&id=${ID}`)
+})
+
+test('act에는 종류만 싣는다(검색어·ISBN 없음)', () => {
+  assert.deepEqual(actParams('search'), { t: 'act', k: 'search' })
+  assert.deepEqual(actParams('detail'), { t: 'act', k: 'detail' })
+})
+
+test('저장소가 막혔으면 ID 없이 보낸다', () => {
+  assert.deepEqual(outgoing({ t: 'out', k: 'map' }, null, on), { t: 'out', k: 'map' })
+  const throwing = {
+    getItem: () => { throw new Error('SecurityError') },
+    setItem: () => { throw new Error('SecurityError') },
+    removeItem: () => { throw new Error('SecurityError') },
+  }
+  assert.deepEqual(outgoing({ t: 'out', k: 'map' }, throwing, on), { t: 'out', k: 'map' })
+})
+
+test('통계 끔: 아무 신호도 보내지 않고 저장된 ID를 지운다', () => {
+  const local = memoryStore({ [NO_STATS_KEY]: '1', [VISITOR_ID_KEY]: ID })
+  for (const p of [{ t: 'visit', lib: '0' }, actParams('detail'), { t: 'out', k: 'map' }, { t: 'err', m: 'x' }]) {
+    assert.equal(outgoing(p, local, on), null)
+  }
+  assert.equal(local.map.has(VISITOR_ID_KEY), false)
+})
+
+test('GPC(브라우저 추적 거부 신호): 보내지 않고 ID를 지운다', () => {
+  const local = memoryStore({ [VISITOR_ID_KEY]: ID })
+  assert.equal(outgoing(actParams('search'), local, { ...on, gpc: true }), null)
+  assert.equal(local.map.has(VISITOR_ID_KEY), false)
+})
+
+test('다른 탭에서 통계를 끄면 열린 탭도 다음 전송부터 멈춘다', () => {
+  const shared = memoryStore()
+  assert.ok(outgoing(actParams('search'), shared, on)) // 탭 1이 보내는 중
+  assert.equal(setStatsOff(shared, true), true) // 탭 2(처리방침)에서 끔
+  assert.equal(outgoing(actParams('search'), shared, on), null) // 탭 1의 다음 전송
+  assert.equal(setStatsOff(shared, false), true)
+  assert.deepEqual(outgoing(actParams('search'), shared, on), { t: 'act', k: 'search', id: ID }) // 다시 켜면 새 ID로
+})
+
+test('통계 끔 스위치: 켜면 표시를 남기고 ID를 지우며, 끄면 표시를 지운다', () => {
+  const local = memoryStore({ [VISITOR_ID_KEY]: ID })
+  assert.equal(statsOff(local), false)
+  setStatsOff(local, true)
+  assert.equal(local.map.get(NO_STATS_KEY), '1')
+  assert.equal(local.map.has(VISITOR_ID_KEY), false)
+  assert.equal(statsOff(local), true)
+  setStatsOff(local, false)
+  assert.equal(local.map.has(NO_STATS_KEY), false)
+  assert.equal(statsOff(local), false)
+  // 저장소가 막혔으면 바꾸지 못했다고 알린다(스위치가 켜진 척하지 않게)
+  assert.equal(setStatsOff(null, true), false)
+  assert.equal(statsOff(null), false)
+})
+
+test('되돌리기 상수: 끄면 ID 없이 보내고 저장된 ID를 지운다', () => {
+  assert.equal(SEND_VISITOR_ID, true) // 이 PR에서 켠다
+  const local = memoryStore({ [VISITOR_ID_KEY]: ID })
+  assert.deepEqual(outgoing(actParams('search'), local, { ...on, sendId: false }), { t: 'act', k: 'search' })
+  assert.equal(local.map.has(VISITOR_ID_KEY), false)
+  // 오류 신호만 나가도 지운다
+  const errOnly = memoryStore({ [VISITOR_ID_KEY]: ID })
+  assert.deepEqual(outgoing({ t: 'err', m: 'x' }, errOnly, { ...on, sendId: false }), { t: 'err', m: 'x' })
+  assert.equal(errOnly.map.has(VISITOR_ID_KEY), false)
+})
+
+test('앱 시작 때 보내지 않을 브라우저(GPC·통계 끔·되돌리기)면 전송이 없어도 남은 ID를 지운다', () => {
+  const cases: [Record<string, string>, { gpc: boolean; sendId: boolean }][] = [
+    [{}, { gpc: true, sendId: true }],
+    [{ [NO_STATS_KEY]: '1' }, { gpc: false, sendId: true }],
+    [{}, { gpc: false, sendId: false }],
+  ]
+  for (const [init, opts] of cases) {
+    const local = memoryStore({ ...init, [VISITOR_ID_KEY]: ID })
+    forgetIdIfNotSending(local, opts)
+    assert.equal(local.map.has(VISITOR_ID_KEY), false)
+  }
+  const sending = memoryStore({ [VISITOR_ID_KEY]: ID })
+  forgetIdIfNotSending(sending, { gpc: false, sendId: true })
+  assert.equal(sending.map.get(VISITOR_ID_KEY), ID) // 보내는 브라우저는 그대로
+})
+
+test('ID를 만드는 사이 다른 탭에서 통계를 끄면 보내지 않고 만든 ID도 남기지 않는다', () => {
+  const local = memoryStore()
+  const racing = {
+    ...local,
+    setItem: (k: string, v: string) => { local.setItem(k, v); if (k === VISITOR_ID_KEY) local.setItem(NO_STATS_KEY, '1') },
+  }
+  assert.equal(outgoing(actParams('search'), racing, on), null)
+  assert.equal(local.map.has(VISITOR_ID_KEY), false)
+})
+
+test('보내는 길: sendActivity가 저장소·GPC를 실제로 읽고 보낸다', () => {
+  const g = globalThis as Record<string, unknown>
+  const savedWindow = g.window
+  const savedNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const local = memoryStore()
+  const sent: string[] = []
+  let gpc = false
+  g.window = { localStorage: local }
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { sendBeacon: (url: string) => { sent.push(url); return true }, get globalPrivacyControl() { return gpc } },
+  })
+  try {
+    sendActivity('search')
+    assert.equal(sent.length, 1)
+    const q = new URL(sent[0], 'https://checkbook.site').searchParams
+    assert.equal(sent[0].split('?')[0], '/ev')
+    assert.deepEqual([...q.keys()], ['t', 'k', 'id'])
+    assert.equal(q.get('id'), local.map.get(VISITOR_ID_KEY))
+    assert.match(q.get('id') ?? '', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+
+    gpc = true
+    sendActivity('detail')
+    assert.equal(sent.length, 1) // GPC면 보내지 않는다
+    assert.equal(local.map.has(VISITOR_ID_KEY), false)
+
+    gpc = false
+    local.setItem(NO_STATS_KEY, '1')
+    sendActivity('detail')
+    assert.equal(sent.length, 1) // 통계 끔이면 보내지 않는다
+  } finally {
+    g.window = savedWindow
+    if (savedNavigator) Object.defineProperty(globalThis, 'navigator', savedNavigator)
+    else delete g.navigator
+  }
 })
