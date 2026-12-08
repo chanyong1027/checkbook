@@ -19,6 +19,7 @@
 | `nginx/cloudflare-realip.conf`, `security-headers.conf`, `proxy-app.conf`, `beacon-log.conf` | `/etc/nginx/checkbook/` | 사이트 설정이 include(`apply-nginx.sh`로 손으로 반영) |
 | `nginx/test-beacon-log.sh` | (로컬, Docker) | 서버와 같은 nginx 1.24에 위 설정을 올려 비컨(`/ev`) 줄에 본 책(ISBN)이 남지 않는지, 429 줄·오류 로그·`/api/` 줄 형식을 확인한다 |
 | `apply-nginx.sh` | (저장소 `/opt/checkbook/app/deploy/`에서 실행) | 위 Nginx 파일 반영: 비교·백업·검사·되돌리기·reload |
+| `report/noip.py` | `/usr/local/sbin/checkbook-noip` (root 755, **손으로 복사**) | 접근 로그 장기 사본: IP와 비컨의 브라우저 ID를 날짜별 소금 해시로 바꿔 `/var/backups/checkbook-logs/`(700·600, 1GB 상한)에 둔다. cron `/etc/cron.d/checkbook-noip`가 매주 월 05:10 |
 | `alloy/config.alloy` | `/etc/alloy/config.alloy` | 지표·로그 수집 설정(`apply-alloy.sh`로 손으로 반영, 아래 '관측: Grafana Alloy') |
 | `apply-alloy.sh` | (저장소 `/opt/checkbook/app/deploy/`에서 실행) | Alloy 설정 반영: 비밀값 확인·validate·백업·restart·준비 확인·되돌리기 |
 | (deploy.sh가 씀) | `/etc/nginx/checkbook/upstream.conf` | 지금 서비스 중인 칸 |
@@ -293,7 +294,7 @@ sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py --zero-querie
 ## 요청 제한 dry run
 `checkbook.conf`의 `limit_req_dry_run`은 10-18에 `off`로 바꿨다(실제로 막는다). 근거: 사용자가 없을 때는 "실제 사용자가 걸리는지" 관찰할 수 없어 숫자로 판단했다. 사람이 책 한 권을 볼 때는 짧은 시간에 3~4회 요청이라 `/api/` 5r/s(burst 20)에 걸리지 않고, 10-18 access.log 바깥 요청(거의 전부 스캐너)에서도 `/api/`를 IP·초당 5회 넘게 보낸 경우가 0건이었다. 하루 총량과 공급자 예산은 앱 안 요청 제한(`application.yaml`의 `rate-limit`)이 지킨다.
 
-- 막힌 요청은 `/var/log/nginx/error.log`에 `limiting requests, excess: ... by zone "..."`(error 레벨)로, access.log에는 429로 남는다.
+- 막힌 요청은 `/var/log/nginx/error.log`에 `limiting requests, excess: ... by zone "..."`(error 레벨)로, access.log에는 429로 남는다. 비컨(`/ev`)은 오류 로그를 남기지 않는다(그 줄에 요청 줄과 Referer 전체가 실려 브라우저 ID와 본 책이 이어진다). 비컨 거절은 access.log의 429로만 센다(하루 보고서 [제한]).
 - 사람이 막힌다면 dry run을 다시 켜지 말고 한도 숫자를 늘린다(dry run을 켜면 스캐너·폭주도 전부 통과한다). 한도를 더 빡빡하게 바꿀 때만 그 규칙에 잠시 `on`으로 관찰한다.
 - 사이트 설정 반영은 아래 'Nginx 설정 반영' 절의 스크립트로 한다.
 
