@@ -70,10 +70,10 @@ yes24:
   list-read-timeout: 3s
 
 search:
-  # fan-out(도서관·밀리) 마감. 식별(YES24)은 이보다 앞에 순차로 돌아 응답 시간 = 식별 + 이 값(T4 결정 카드 0절 F1)
+  # fan-out(밀리) 마감. 식별(YES24)은 이보다 앞에 순차로 돌아 응답 시간 = 식별 + 이 값(T4 결정 카드 0절 F1).
+  # 공공도서관은 12-09부터 통합 검색에서 조회하지 않는다(배치 API가 따로 맡음)
   total-deadline: 2800
-  public-library-page-size: 5    # 최초 조회와 더보기 1회당 fan-out 수
-  public-library-max-count: 20   # 더보기로 접근 가능한 최대 후보 수 = findNearest 상한
+  public-library-page-size: 5    # 도서관 배치 1회당 조회 수(D7-1)
   public-library-fanout-timeout: 2200
   # D7-1 주변 탐색 반경(직선 km). 이 안의 후보를 거리순으로 5곳씩 확인한다(결정 2026-11-02 D7-1 기술설계 T3).
   # 10 → 30(12-01 사용자 피드백 "짧다"). 한 번 찾기의 상한(후보 20곳)은 그대로라 호출 상한은 같다.
@@ -82,6 +82,7 @@ search:
   # PR-2: 최대 2태스크/요청(publicLibrary부모·millie). 중고는 로컬 링크 생성만 하므로 제출하지 않는다.
   # baseline 실측(2026-07-03, 하네스 v2): 이 풀(구 3)이 1차 병목 —
   # FAILED율 절벽 VU8(0.8%)↔VU12(97.8%), VU15 종료 시점 유령 큐 470 (notes/todo/benchmark-results.md §4)
+  # (12-09) 통합 검색이 도서관을 부르지 않아 요청당 1태스크(밀리)다 — 근거가 낡았다. 값은 다음 부하 측정에서 다시 정한다
   executor-pool-size: 12
   # 큐 = 풀(12)의 2배 — 무제한 큐의 "유령 작업 62초" 병리 차단, 데드라인 내 소화 가능량만 수용
   executor-queue-capacity: 24
@@ -97,6 +98,7 @@ public-library:
     max-removal-ratio: 0.10
   # fan-out 20/요청 × 동시 요청 2건 full-width. baseline에선 이 풀이 아니라 searchExecutor가
   # 병목이었으나(incomplete 0%), 상류 확장(3→12) 후의 2차 병목 대비
+  # (12-09) 이 풀은 이제 배치 API만 쓴다(요청당 5곳, 요청 스레드가 직접 제출) — 20곳 fan-out 근거는 낡았다. 값은 다음 부하 측정에서
   executor-pool-size: 40
   # 큐 = (fan-out 윈도 2.2s − 자식 처리 p50 0.36s) × 소화속도(40스레드÷0.36s ≈ 111/s) ≈ 200 —
   # "기다리면 윈도 내 완주 가능한" 버스트만 수용, 그 밖은 거절. 40으로는 정상 부하(VU12)에서도

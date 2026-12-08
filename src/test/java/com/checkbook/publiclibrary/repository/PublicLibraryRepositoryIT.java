@@ -37,12 +37,6 @@ class PublicLibraryRepositoryIT {
                 .extracting(PublicLibrary::getLibCode).containsExactly("OPEN1", "OPEN2");
     }
 
-    @Test
-    void 가까운_순_검색도_비활성_도서관을_뺀다() {
-        assertThat(repository.findNearest(37.5, 127.0, 3))
-                .extracting(PublicLibrary::getLibCode).containsExactly("OPEN1", "OPEN2");
-    }
-
     private static PublicLibrary lib(String code, double lat) {
         return PublicLibrary.builder().libCode(code).name(code).lat(lat).lon(127.0).build();
     }
