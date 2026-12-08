@@ -773,6 +773,22 @@ class IdStoreTest(unittest.TestCase):
         self.assertIsNone(rep.visitors.mau)
         self.assertIn("ID 없는 신호 1", r.summary_line(rep))
         self.assertNotIn("MAU", r.summary_line(rep))
+        # 본문도 '방문 0 · DAU 0'(실제로 아무도 안 온 날)이 아니라 ID 수집 전으로 적는다
+        body = r.render(rep).split("[방문]")[1].split("[검색창]")[0]
+        self.assertNotIn("방문 0", body)
+        self.assertIn("ID 수집 전", body)
+
+    def test_수집_시작일보다_앞선_날을_다시_돌려도_쓰지_않는다(self):
+        self.run_day(id_day(1, active=[1]))  # DAY에 수집 시작
+        before = self.stored()
+        rep = self.run_day([ev("t=visit&r=new&lib=0")], day=DAY - dt.timedelta(days=1))  # 옛 화면 신호만 있던 전날
+        self.assertEqual(self.stored(), before)
+        self.assertIsNone(rep.visitors.mau)
+
+    def test_수집_시작일보다_앞선_날이라도_활성_ID가_있으면_쓴다(self):
+        self.run_day(id_day(1, active=[1]))
+        self.run_day(id_day(1, active=[2]), day=DAY - dt.timedelta(days=1))
+        self.assertIn(f"{DAY - dt.timedelta(days=1)}\t#ok\t1", self.stored())
 
     def test_첫_ID가_온_날부터_쓰고_파일은_600이다(self):
         self.run_day(id_day(1, active=[1, 2], visitors=[3]))

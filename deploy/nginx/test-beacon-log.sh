@@ -74,11 +74,16 @@ line="$(line_for "/ev?t=act&k=detail")"
 [[ "${line}" =~ ^[^\ ]+\ -\ -\ \[[^]]+\]\ \"POST\ /ev\?[^\"]*\ HTTP/[0-9.]+\"\ 204\ [0-9]+\ \"[^\"]*\"\ \"[^\"]*\"\ rt=[0-9.]+\ urt=-$ ]] \
   && pass "combined + rt= urt= 모양" || fail "줄 모양이 다름: ${line}"
 
-echo "[다른 화면에서 보낸 비컨 — Referer 그대로]"
-for ref in "${SITE}/privacy" "${SITE}/" "${SITE}/bookshelf/x"; do
-  req "/ev?t=visit&lib=0&id=${VID}&ref=${#ref}" "${ref}" >/dev/null
-  line="$(line_for "/ev?t=visit&lib=0&id=${VID}&ref=${#ref}")"
-  [[ "${line}" == *"\"${ref}\" "* ]] && pass "${ref}" || fail "Referer가 바뀜(${ref}): ${line}"
+echo "[다른 화면에서 보낸 비컨 — Referer는 경로까지만(쿼리·조각 빼기)]"
+# 보낸 Referer|남아야 할 값. 홍보 링크의 utm_term 같은 쿼리에 책 제목이 실려도 ID와 한 줄에 남지 않게
+n=0
+for pair in "${SITE}/privacy|${SITE}/privacy" "${SITE}/|${SITE}/" "${SITE}/bookshelf/x|${SITE}/bookshelf/x" \
+            "${SITE}/?utm_term=${ISBN}|${SITE}/" "${SITE}/privacy?a=${ISBN}#b|${SITE}/privacy" \
+            "${SITE}/#${ISBN}|${SITE}/" "${SITE}/book?x=${ISBN}|${SITE}/book"; do
+  n=$((n + 1)); sent="${pair%%|*}"; want="${pair##*|}"
+  req "/ev?t=visit&lib=0&id=${VID}&ref=${n}" "${sent}" >/dev/null
+  line="$(line_for "/ev?t=visit&lib=0&id=${VID}&ref=${n} ")"
+  [[ "${line}" == *"\"${want}\" "* ]] && pass "${sent} → ${want}" || fail "Referer(${sent})가 ${want}이 아님: ${line}"
 done
 
 echo "[요청 제한 — 몰아 보낸 비컨]"

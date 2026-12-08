@@ -137,6 +137,11 @@ class BeaconSummary:
             self.went_out.add(vid)
 
 
+def _ids_seen(b):
+    """그날 ID 있는 신호가 있었나. 신호가 전혀 없는 날은 '방문 0'이 맞고, ID 없는 신호만 있는 날은 'ID 수집 전'이다"""
+    return bool(b.visitors) or not b.no_id
+
+
 def detail_to_out(b):
     """(상세를 연 브라우저 중 같은 날 바깥 링크로 간 수, 상세를 연 브라우저 수)"""
     return len(b.detail & b.went_out), len(b.detail)
@@ -573,11 +578,14 @@ def _apply_id_store_locked(rep, path):
     today = _today_kst()
     hist = VisitorHistory()
     changed = False
+    # 수집 시작일(파일의 가장 이른 #ok 날)보다 앞선 날을 다시 돌려도 '시작 뒤'로 치지 않는다 — 옛 날이 #ok 0으로 들어가
+    # '며칠치'를 늘리지 않게
+    started = bool(days) and rep.day >= min(days)
     if rep.day >= today:
         hist.not_written = "아직 끝나지 않은 날이나 미래 날짜라 쓰지 않음"
     elif not complete:
         hist.not_written = "그날 접근 로그를 다 읽지 못해 쓰지 않음(다시 돌리면 그날만 씀)"
-    elif days or b.active:
+    elif started or b.active:
         days[rep.day] = set(b.active)
         changed = True
     oldest = today - dt.timedelta(days=ID_STORE_KEEP_DAYS)  # 어제 - 34일
@@ -789,7 +797,7 @@ def summary_line(rep):
         parts.append("검색 모름" if box is None else f"검색 {box[0]}(0건 {box[1]})")
     if a_ok:
         b = rep.access.beacon
-        if b.visitors or not b.no_id:
+        if _ids_seen(b):
             parts += [f"방문 {len(b.visitors)}", f"DAU {len(b.active)}"]
         else:  # 화면이 ID를 보내기 전
             parts.append(f"ID 없는 신호 {b.no_id}")
@@ -877,23 +885,27 @@ def render(rep, show_zero_queries=False):
     out.append("[방문] 비컨 /ev의 브라우저 ID — 관측된 고유 브라우저(광고 차단·통계 끔은 빠지고, 한 사람의 여러 브라우저는 따로 셈)")
     if _ok(rep, "Nginx 접근 로그"):
         b, h = rep.access.beacon, rep.visitors
-        line = f"  방문 {len(b.visitors)} · DAU(검색 또는 상세) {len(b.active)}"
-        if h:
-            line += f" — 그중 이전 30일에도 이용 {h.returning} (이전 30일 중 기록 {h.prior_days}일)"
-        out.append(line)
+        if _ids_seen(b):
+            line = f"  방문 {len(b.visitors)} · DAU(검색 또는 상세) {len(b.active)}"
+            if h:
+                line += f" — 그중 이전 30일에도 이용 {h.returning} (이전 30일 중 기록 {h.prior_days}일)"
+            out.append(line)
+        else:  # '방문 0'(아무도 안 온 날)과 구분한다
+            out.append(f"  ID 수집 전 — 화면이 아직 브라우저 ID를 보내지 않음(ID 없는 신호 {b.no_id})")
         if not rep.id_store:
             out.append("  MAU·재이용: 모름(--id-store 없이 돌림)")
         elif h is None:
             out.append(f"  MAU·재이용: {MISSING}(ID 파일)")
-        elif h.mau is None:
-            out.append("  MAU: ID 수집 전(화면이 ID를 보낸 날부터 센다)")
-        else:
+        elif h.mau is not None:
             out.append(f"  MAU(최근 30일, 같은 기준) {h.mau} ({MAU_DAYS}일 중 {h.mau_days}일 집계)")
+        elif _ids_seen(b):
+            out.append("  MAU: ID 수집 전(검색·상세를 연 ID가 처음 온 날부터 센다)")
         if h and h.not_written:
             out.append(f"  ID 파일: {h.not_written}")
-        moved, opened = detail_to_out(b)
-        out.append(f"  상세 → 바깥 이동 {moved}/{opened} / 내 도서관 설정 있는 브라우저 {len(b.with_lib)}"
-                   f" / ID 없는 신호 {b.no_id}")
+        if _ids_seen(b):
+            moved, opened = detail_to_out(b)
+            out.append(f"  상세 → 바깥 이동 {moved}/{opened} / 내 도서관 설정 있는 브라우저 {len(b.with_lib)}"
+                       f" / ID 없는 신호 {b.no_id}")
         outs = ", ".join(f"{OUT_KINDS.get(k, OTHER)} {n}"
                          + (f"(요약 칸 {b.outs_from_summary[k]})" if b.outs_from_summary[k] else "")
                          for k, n in b.outs.most_common())
