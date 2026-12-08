@@ -178,7 +178,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
       ? { title: hintBook.title, author: hintBook.author, publisher: hintBook.publisher, cover: hintBook.coverUrl }
       : null
     // 도서관은 도서관 칸이 배치로 따로 찾는다(D7-1 T1) — 통합 검색엔 좌표를 보내지 않아 도서관 조회가 빠진다
-    searchMain(isbn13, undefined, undefined, controller.signal, hint)
+    searchMain(isbn13, controller.signal, hint)
       .then(res => {
         if (searchAbort.current === controller) {
           setSearchResult(res)

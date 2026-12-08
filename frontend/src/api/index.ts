@@ -92,14 +92,11 @@ export interface SearchHint {
 
 export function searchMain(
   q: string,
-  lat?: number,
-  lon?: number,
   signal?: AbortSignal,
   hint?: SearchHint | null,
 ): Promise<SearchResponse> {
+  // 좌표는 보내지 않는다 — 공공도서관은 배치 API(getNearbyLibraryBatch·getSavedLibraryBatch)가 맡는다
   const params = new URLSearchParams({ q })
-  if (lat != null) params.set('lat', String(lat))
-  if (lon != null) params.set('lon', String(lon))
   if (hint) {
     // 빈 값은 보내지 않는다(서버는 모두 비면 힌트 없음으로 본다)
     if (hint.title) params.set('title', hint.title)
