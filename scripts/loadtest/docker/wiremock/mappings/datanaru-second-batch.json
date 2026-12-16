@@ -1,0 +1,22 @@
+{
+  "priority": 1,
+  "request": {
+    "method": "GET",
+    "urlPath": "/api/bookExist",
+    "queryParameters": {
+      "isbn13": { "matches": "978[0-9]{2}7[0-9]{7}" },
+      "libCode": { "matches": "LT00[1-5]" }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "body": "{\"response\":{\"result\":{\"hasBook\":\"N\",\"loanAvailable\":\"N\"}}}",
+    "delayDistribution": { "type": "lognormal", "median": 400, "sigma": 0.087 },
+    "transformers": ["tail-delay"],
+    "transformerParameters": { "tailProbability": 0.005, "tailMinMs": 600, "tailMaxMs": 680 }
+  },
+  "metadata": {
+    "description": "반복 번호 7000000~7999999는 첫 5곳만 미소장. 다음 5곳은 기본 소장 응답을 쓴다."
+  }
+}

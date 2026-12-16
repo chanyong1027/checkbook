@@ -1,0 +1,17 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPath": "/v3/search/book",
+    "queryParameters": {
+      "query": { "matches": "부하테스트 더보기 [0-9]{13}" },
+      "page": { "matches": "[12]" },
+      "size": { "equalTo": "10" }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "bodyFileName": "kakao-book-search-more.json.hbs",
+    "fixedDelayMilliseconds": 150
+  }
+}

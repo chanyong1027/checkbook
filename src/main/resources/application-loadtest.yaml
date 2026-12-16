@@ -1,5 +1,5 @@
 # 부하테스트 전용: 외부 API를 전부 compose 내 WireMock으로 대체
-# 실행: docker compose -f scripts/loadtest/docker-compose.loadtest.yml up -d --build
+# 실행: docker compose -f scripts/loadtest/docker/docker-compose.loadtest.yml up -d --build
 kakao:
   book:
     rest-api-key: loadtest
@@ -13,7 +13,7 @@ millie:
   base-url: http://wiremock:8080
 
 # YES24도 WireMock으로 — 실제 API에 부하를 주지 않는다(일 20,000 한도). 스텁: wiremock/mappings/yes24-item-detail.json.
-# 앱의 선제한(100ms당 1건) 때문에 부하 중 대부분 요청은 새책 섹션 SKIPPED(RATE_LIMITED)가 된다
+# 앱의 선제한(100ms당 1건)이 그대로라 요청이 몰리면 새책 섹션이 SKIPPED(RATE_LIMITED)가 될 수 있다
 yes24:
   api-key: loadtest
   base-url: http://wiremock:8080
@@ -36,6 +36,17 @@ elibrary:
 public-library:
   list-sync:
     enabled: false
+
+# 홈·추천 조회는 격리 DB에 넣은 스냅샷을 사용한다.
+featured:
+  warmup:
+    enabled: false
+  bestseller:
+    cron: "-"
+  new:
+    cron: "-"
+  loan:
+    cron: "-"
 
 logging:
   level:

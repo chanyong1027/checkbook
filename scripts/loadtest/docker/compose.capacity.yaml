@@ -1,0 +1,18 @@
+# docker compose -p checkbook-capacity -f docker-compose.loadtest.yml -f compose.capacity.yaml ...
+# 기존 loadtest의 DB, 포트, 컨테이너를 건드리지 않는 측정 전용 프로젝트.
+services:
+  app:
+    container_name: checkbook-capacity-app
+    ports: !override ["127.0.0.1:18081:8080"]
+    environment:
+      # 한 대의 발생기로 여러 사용자를 재현한다. IP 제한만 높이고 공급자 예산은 켠다.
+      JAVA_TOOL_OPTIONS: >-
+        -Drate-limit.enabled=true
+        -Drate-limit.client.daily-limit=100000
+        -Drate-limit.providers.datanaru.block-at=${CAPACITY_BLOCK_AT:-28500}
+  postgres:
+    container_name: checkbook-capacity-postgres
+    ports: !reset []
+  wiremock:
+    container_name: checkbook-capacity-wiremock
+    ports: !reset []
