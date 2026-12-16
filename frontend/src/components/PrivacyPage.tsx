@@ -5,7 +5,7 @@ import { gpcOn, loadStatsOff, saveStatsOff } from '../utils/beacon.ts'
 export const CONTACT_EMAIL = 'chanyong0257@gmail.com'
 
 /** 시행일. 내용을 바꾸면 이 날짜와 10항을 함께 고친다 */
-const EFFECTIVE_DATE = '2026년 12월 9일'
+const EFFECTIVE_DATE = '2026년 12월 17일'
 
 const SECTIONS = [
   { id: 'items', title: '처리하는 정보와 목적' },
@@ -26,7 +26,7 @@ const ITEMS: { kind: string; when?: string; items: string; purpose: string }[] =
   {
     kind: '접속 기록',
     when: '서비스 이용 시 자동 생성',
-    items: 'IP 주소, 접속 시각, 방문자 번호, 검색어와 본 책, 조회한 도서관, 누른 바깥 링크의 종류, 내 도서관 설정이 있는지 여부, 화면 오류 내용, 브라우저·기기 종류, 들어온 경로',
+    items: 'IP 주소, 접속 시각, 방문자 번호, 검색어와 본 책, 조회한 도서관, 누른 바깥 링크의 종류, 내 도서관 설정이 있는지 여부, 화면 오류 내용, 도서관 찾기에 걸린 시간과 결과, 브라우저·기기 종류, 들어온 경로',
     purpose: '서비스 제공, 과도한 이용 차단, 오류 해결, 이용 통계',
   },
   {
@@ -224,8 +224,8 @@ export function PrivacyPage() {
             브라우저의 사이트 데이터 삭제로 지울 수 있습니다.
           </p>
           <p className={`mt-2 ${p}`}>
-            서비스 개선을 위해 누른 바깥 링크의 종류(도서관 사이트, 서점 등), 내 도서관 설정이 있는지 여부, 화면 오류 내용을 접속 기록으로
-            남깁니다. 방문자 수를 세기 위해 무작위 방문자 번호를 이 기기의 브라우저에 저장하고 화면 오류를 뺀 기록과 함께 보냅니다.
+            서비스 개선을 위해 누른 바깥 링크의 종류(도서관 사이트, 서점 등), 내 도서관 설정이 있는지 여부, 화면 오류 내용, 도서관 찾기에
+            걸린 시간과 결과를 접속 기록으로 남깁니다. 방문자 수를 세기 위해 무작위 방문자 번호를 이 기기의 브라우저에 저장하고 일부 기록과 함께 보냅니다.
           </p>
           <StatsSwitch />
           <p className={`mt-3 ${note}`}>접속 보안을 위해 Cloudflare가 자동화된 접근(봇)을 가려내는 쿠키를 둘 수 있습니다.</p>
@@ -278,8 +278,7 @@ export function PrivacyPage() {
         <Section id="changes">
           <p className={p}>이 처리방침은 {EFFECTIVE_DATE}부터 적용됩니다. 내용이 바뀌면 이 페이지에 시행일과 함께 알립니다.</p>
           <p className={`mt-2 ${note}`}>
-            2026년 12월 7일 판과 달라진 점: 방문자 번호를 브라우저에 저장해 보내고 35일 동안 보관합니다(1·2·5항). Cloudflare의 보안 쿠키를
-            적었고 처음 방문 뒤 지난 기간은 더 모으지 않습니다.
+            2026년 12월 9일 판과 달라진 점: 도서관 찾기에 걸린 시간과 결과를 접속 기록으로 남깁니다(1·5항).
           </p>
         </Section>
       </article>
