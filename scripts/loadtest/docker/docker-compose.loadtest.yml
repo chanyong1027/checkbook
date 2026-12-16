@@ -1,11 +1,12 @@
 # 부하테스트 전용 격리 환경 — 운영/로컬 개발 DB와 완전 분리, 운영(OCI A1 2코어·12GB) 근사
-# 운영처럼 앱과 DB가 같은 2코어(cpuset 0,1)를 나눠 쓴다. wiremock은 2-5, k6는 `taskset -c 6-13`으로 다른 CPU에서 돌린다
+# 운영처럼 앱과 DB가 같은 2코어(cpuset 0,1)를 나눠 쓴다. wiremock은 2-5, k6는 Windows에서 돌린다
 # 남는 차이: x86(로컬) vs ARM(운영), WSL2는 cpuset으로 성능 코어·효율 코어를 고를 수 없음, Nginx·Cloudflare 없음, 디스크 다름
-# 기동:   docker compose -f scripts/loadtest/docker-compose.loadtest.yml up -d --build
-# 종료:   docker compose -f scripts/loadtest/docker-compose.loadtest.yml down -v
+# 기동:   docker compose -f scripts/loadtest/docker/docker-compose.loadtest.yml up -d --build
+# 종료:   docker compose -f scripts/loadtest/docker/docker-compose.loadtest.yml down -v
+name: loadtest  # 폴더 이름이 프로젝트 이름이 되지 않게 고정. 측정은 -p checkbook-capacity로 덮어쓴다
 services:
   app:
-    build: ../..
+    build: ../../..
     container_name: loadtest-app
     ports:
       - "8080:8080"
@@ -45,10 +46,10 @@ services:
     container_name: loadtest-wiremock
     cpuset: "2-5"    # 측정 대상(0,1)과 겹치지 않게
     ports:
-      - "8089:8080"  # 지연 주입 스크립트가 호스트에서 admin API(8089) 사용
+      - "8089:8080"  # 호스트에서 가짜 응답을 직접 확인할 때 쓴다
     volumes:
       - ./wiremock:/home/wiremock
-      # 꼬리 지연 확장 jar(먼저 scripts/loadtest/wiremock-ext/build.sh). 이미지 진입점이 /var/wiremock/extensions/*를 클래스패스에 넣는다
+      # 꼬리 지연 확장 jar(먼저 scripts/loadtest/docker/wiremock-ext/build.sh). 이미지 진입점이 /var/wiremock/extensions/*를 클래스패스에 넣는다
       - ./wiremock-ext/build:/var/wiremock/extensions:ro
     # container-threads: 기본값 10(문서 기준, 관측 Jetty 풀은 acceptor 포함 ~25)으로는 fan-out 동시성에서
     # 하네스가 병목 — 2026-07 측정 당시(정보나루 명목 356ms 고정 지연) 동시 40건에서 0.36s가 실효 0.84s(2.4배)로

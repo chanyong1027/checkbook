@@ -2,8 +2,8 @@
 # WireMock 꼬리 지연 확장(tail-delay) jar를 만든다. Gradle을 쓰지 않고 JDK 컨테이너의 javac·jar로 빌드한다.
 # WireMock 클래스는 측정에 쓰는 wiremock/wiremock:3.13.0 이미지 안의 standalone jar를 그대로 클래스패스로 쓴다
 # (외부 저장소에서 받지 않음, 실행 버전과 컴파일 버전이 어긋나지 않음).
-# 결과: scripts/loadtest/wiremock-ext/build/tail-delay.jar (git 제외, compose가 /var/wiremock/extensions로 싣는다)
-# 사용: scripts/loadtest/wiremock-ext/build.sh
+# 결과: scripts/loadtest/docker/wiremock-ext/build/tail-delay.jar (git 제외, compose가 /var/wiremock/extensions로 싣는다)
+# 사용: scripts/loadtest/docker/wiremock-ext/build.sh
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 WIREMOCK_IMAGE=wiremock/wiremock:3.13.0

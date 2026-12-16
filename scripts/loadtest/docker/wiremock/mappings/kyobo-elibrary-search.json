@@ -1,0 +1,12 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPathPattern": "/loadtest/elibrary/[1-3]/search/searchList\\.ink"
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "text/html; charset=UTF-8" },
+    "body": "<!doctype html><html><body><ul class=\"book_resultList\"></ul></body></html>",
+    "fixedDelayMilliseconds": 150
+  }
+}

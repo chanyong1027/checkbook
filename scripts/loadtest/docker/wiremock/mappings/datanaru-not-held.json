@@ -1,0 +1,21 @@
+{
+  "priority": 1,
+  "request": {
+    "method": "GET",
+    "urlPath": "/api/bookExist",
+    "queryParameters": {
+      "isbn13": { "matches": "978[0-9]{2}8[0-9]{7}" }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "body": "{\"response\":{\"result\":{\"hasBook\":\"N\",\"loanAvailable\":\"N\"}}}",
+    "delayDistribution": { "type": "lognormal", "median": 400, "sigma": 0.087 },
+    "transformers": ["tail-delay"],
+    "transformerParameters": { "tailProbability": 0.005, "tailMinMs": 600, "tailMaxMs": 680 }
+  },
+  "metadata": {
+    "description": "반복 번호 8000000~8999999는 미소장. 지연 분포는 datanaru-book-exist.json과 동일."
+  }
+}

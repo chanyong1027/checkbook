@@ -1,0 +1,20 @@
+{
+  "request": {
+    "method": "GET",
+    "urlPath": "/v3/search/book",
+    "queryParameters": {
+      "query": { "matches": "(?:부하테스트 도서 )?[0-9]{13}" },
+      "page": { "equalTo": "1" },
+      "size": { "matches": "1|10" }
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": { "Content-Type": "application/json" },
+    "body": "{\"meta\":{\"total_count\":1,\"pageable_count\":1,\"is_end\":true},\"documents\":[{\"title\":\"부하테스트 도서 {{regexExtract request.query.query '[0-9]{13}$'}}\",\"authors\":[\"테스트\"],\"publisher\":\"테스트출판\",\"thumbnail\":\"https://example.com/cover.jpg\",\"isbn\":\"{{regexExtract request.query.query '[0-9]{13}$'}}\",\"datetime\":\"2025-01-01T00:00:00.000+09:00\"}]}",
+    "fixedDelayMilliseconds": 150
+  },
+  "metadata": {
+    "delaySource": "합성 초기값. 운영 카카오 지연 분포 실측 전까지 사용"
+  }
+}
