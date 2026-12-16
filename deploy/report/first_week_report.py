@@ -94,6 +94,52 @@ def _ids():
     return dataclasses.field(default_factory=set)
 
 
+# 도서관 탐색 신호(t=lib, beacon.ts libParams)의 s=. 이 밖의 값은 세지 않고 '형식이 다른 줄'로 알린다
+LIB_SETTLED = ("EXHAUSTED", "ROUND_LIMIT")  # 볼 곳을 다 보고 끝남 — 0곳이어도 확정(확인 못 한 곳이 없을 때)
+LIB_CUT = ("LEFT", "USER")  # 떠남, 중지·모드 전환
+LIB_ENDS = LIB_SETTLED + LIB_CUT + ("GOAL", "TIME", "ERROR", "ALL_UNKNOWN", "DAILY_LIMIT", "CIRCUIT_OPEN",
+                                    "BATCH_DEADLINE", "POOL_BUSY")
+LIB_SLOW_MS = 2000  # 첫 결과 목표 2초
+LIB_NUMBER_RE = re.compile(r"[0-9]{1,5}")
+
+
+@dataclasses.dataclass
+class LibrarySummary:
+    """상세를 열며 시작한 첫 탐색(w=1)의 개수. 아래 지표는 모두 rounds가 분모이고 서로 겹칠 수 있다.
+    하루치든 여러 날을 이어 붙인 로그든 같은 방법으로 센다"""
+    rounds: int = 0
+    more: int = 0  # 더 찾기(w=2). 아래 지표에는 넣지 않는다
+    slow: int = 0  # 첫 결과까지(없이 떠남·중지면 그때까지) 2초 넘음
+    unsettled: int = 0  # 0곳인데 없다고 확정할 수 없음(오류·마감·한도, 또는 확인 못 한 곳이 있음). 떠남·중지는 뺀다
+    left: int = 0  # 결과 없이 화면을 떠남. 브라우저가 버리는 신호가 있어 하한
+    not_held: int = 0  # 확정 미소장
+    partial: int = 0  # 찾았지만 일부는 확인 못 함
+    malformed: int = 0  # 화면과 이 파일의 약속이 어긋난 줄
+
+    def add(self, q):
+        end, w = q.get("s"), q.get("w")
+        numbers = {k: int(q[k]) for k in ("e", "h", "u") if LIB_NUMBER_RE.fullmatch(q.get(k, ""))}
+        first = int(q["f"]) if LIB_NUMBER_RE.fullmatch(q.get("f", "")) else None
+        if w not in ("1", "2") or end not in LIB_ENDS or len(numbers) < 3 or (first is None and q.get("f") != "-"):
+            self.malformed += 1
+            return
+        if w == "2":
+            self.more += 1
+            return
+        self.rounds += 1
+        held, unknown = numbers["h"] > 0, numbers["u"] > 0
+        self.slow += (numbers["e"] if first is None else first) > LIB_SLOW_MS
+        self.partial += held and unknown
+        if held:
+            return
+        if end in LIB_CUT:
+            self.left += end == "LEFT"
+        elif end in LIB_SETTLED and not unknown:
+            self.not_held += 1
+        else:
+            self.unsettled += 1
+
+
 @dataclasses.dataclass
 class BeaconSummary:
     """ID 원문은 이 안(메모리)과 --id-store 파일에만 있다. 출력에는 개수만 쓴다.
@@ -107,6 +153,7 @@ class BeaconSummary:
     outs: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # t=out의 k=
     outs_from_summary: collections.Counter = dataclasses.field(default_factory=collections.Counter)  # 그중 from=sum
     errors: int = 0  # t=err. 화면은 여기에 ID를 싣지 않고, 실려 와도 세지 않는다
+    library: LibrarySummary = dataclasses.field(default_factory=LibrarySummary)  # t=lib. 화면이 ID를 싣지 않는다
     limited: int = 0  # Nginx가 막은 비컨(429). /ev는 오류 로그를 남기지 않아 여기서만 센다
 
     def add(self, query):
@@ -114,6 +161,9 @@ class BeaconSummary:
         t = q.get("t")
         if t == "err":
             self.errors += 1
+            return
+        if t == "lib":
+            self.library.add(q)
             return
         if t not in ("visit", "act", "out"):
             return
@@ -750,6 +800,10 @@ def _budget_cell(rep, provider):
     return cell + (" 미확정" if rep.budget.note.startswith("미확정") else "")
 
 
+def _share(n, total):
+    return f"{n}({n / total * 100:.1f}%)" if total else str(n)
+
+
 def _peak(acc):
     if not acc.peak_hour:
         return "-"
@@ -911,6 +965,18 @@ def render(rep, show_zero_queries=False):
                          for k, n in b.outs.most_common())
         out.append(f"  바깥 클릭 {sum(b.outs.values())}" + (f": {outs}" if outs else ""))
         out.append(f"  화면 오류 {b.errors}")
+    else:
+        out.append(f"  {MISSING}")
+    out.append("")
+
+    out.append("[도서관 탐색] 비컨 t=lib, 상세를 열며 시작한 첫 탐색(더 찾기 제외). 지표끼리 겹칠 수 있음")
+    if _ok(rep, "Nginx 접근 로그"):
+        lib = rep.access.beacon.library
+        out.append(f"  첫 탐색 {lib.rounds}: 첫 결과 2초 넘음 {_share(lib.slow, lib.rounds)}"
+                   f" · 결과 미확정 {_share(lib.unsettled, lib.rounds)} · 결과 전 이탈 {_share(lib.left, lib.rounds)}")
+        out.append(f"  확정 미소장 {lib.not_held} · 찾았지만 일부 확인 못 함 {lib.partial} / 더 찾기 {lib.more}")
+        if lib.malformed:
+            out.append(f"  형식이 다른 줄 {lib.malformed} — 화면(beacon.ts libParams)과 이 스크립트가 맞는지 확인")
     else:
         out.append(f"  {MISSING}")
     out.append("")

@@ -7,12 +7,18 @@ on:
     paths:
       - 'deploy/report/**'
       - 'deploy/nginx/**'
+      # 탐색이 멈춘 이유 목록을 보고서 시험이 읽는다(화면에 이유가 늘면 보고서도 고치게)
+      - 'frontend/src/components/library/nearbyExplorer.ts'
+      - 'frontend/src/types/index.ts'
       - '.github/workflows/ci-deploy-tools.yml'
   push:
     branches: [main]
     paths:
       - 'deploy/report/**'
       - 'deploy/nginx/**'
+      # 탐색이 멈춘 이유 목록을 보고서 시험이 읽는다(화면에 이유가 늘면 보고서도 고치게)
+      - 'frontend/src/components/library/nearbyExplorer.ts'
+      - 'frontend/src/types/index.ts'
       - '.github/workflows/ci-deploy-tools.yml'
   workflow_dispatch:
 
