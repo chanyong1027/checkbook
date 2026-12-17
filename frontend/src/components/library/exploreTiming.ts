@@ -8,6 +8,12 @@ import type { ExploreStop, ExplorerState } from './nearbyExplorer.ts'
 /** LEFT = 탐색 중 화면을 떠남(앱 안 이동·탭 닫기·새로고침) */
 export type RoundEnd = ExploreStop | 'LEFT'
 
+/**
+ * first = 상세를 열고 처음 자동으로 시작한 탐색, more = 더 찾기.
+ * restart = 같은 책에서 기준을 바꾸거나 멈춘 뒤 처음부터 다시 찾는 탐색. 세면 상세 한 번이 첫 탐색 여러 번이 되어 기록을 주지 않는다
+ */
+export type RoundKind = 'first' | 'more' | 'restart'
+
 export interface RoundTiming {
   /** 상세를 열며 자동으로 시작한 탐색이면 true, 더 찾기면 false */
   first: boolean
@@ -27,7 +33,7 @@ export interface RoundTiming {
 }
 
 export class RoundRecorder {
-  private readonly first: boolean
+  private readonly kind: RoundKind
   private readonly from: ExplorerState
   private readonly startedAt: number
   private state: ExplorerState
@@ -39,8 +45,8 @@ export class RoundRecorder {
   private finished = false
   private held: { end: RoundEnd; at: number } | null = null
 
-  constructor(first: boolean, from: ExplorerState, startedAt: number) {
-    this.first = first
+  constructor(kind: RoundKind, from: ExplorerState, startedAt: number) {
+    this.kind = kind
     this.from = from
     this.startedAt = startedAt
     this.state = from
@@ -84,13 +90,14 @@ export class RoundRecorder {
   finish(end: RoundEnd, now: number): RoundTiming | null {
     if (this.finished) return null
     this.finished = true
+    if (this.kind === 'restart') return null
     const at = this.held?.at ?? now
     this.batchEnded(at)
     const elapsedMs = at - this.startedAt
     const cutShort = end === 'LEFT' || end === 'USER'
     const knownUnknown = new Set(this.from.unknown.map(u => u.libCode))
     return {
-      first: this.first,
+      first: this.kind === 'first',
       end,
       firstResultMs: this.firstResultMs ?? (cutShort ? null : elapsedMs),
       firstResultBatch: this.firstResultBatch,

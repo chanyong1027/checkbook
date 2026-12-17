@@ -3,7 +3,7 @@ import { test } from 'node:test'
 
 import type { LibraryState, PublicLibraryBatchItem, PublicLibraryBatchResponse } from '../../types'
 import { runExploreRound } from './exploreLoop.ts'
-import { RoundRecorder, type RoundTiming } from './exploreTiming.ts'
+import { RoundRecorder, type RoundKind, type RoundTiming } from './exploreTiming.ts'
 import { INITIAL_STATE, type ExplorerState } from './nearbyExplorer.ts'
 
 function item(n: number, state: LibraryState): PublicLibraryBatchItem {
@@ -20,10 +20,10 @@ const none: LibraryState[] = ['NOT_HELD', 'NOT_HELD', 'NOT_HELD', 'NOT_HELD', 'N
 const one: LibraryState[] = ['AVAILABLE', 'NOT_HELD', 'NOT_HELD', 'NOT_HELD', 'NOT_HELD']
 
 /** 훅(useNearbyExplorer)과 같은 순서로 실제 탐색 고리에 시간 기록을 물린다 */
-async function run(steps: Step[], opts: { first?: boolean; from?: ExplorerState; startMs?: number } = {}) {
+async function run(steps: Step[], opts: { kind?: RoundKind; from?: ExplorerState; startMs?: number } = {}) {
   let clock = opts.startMs ?? 1000
   const from = opts.from ?? INITIAL_STATE
-  const recorder = new RoundRecorder(opts.first ?? true, from, clock)
+  const recorder = new RoundRecorder(opts.kind ?? 'first', from, clock)
   let call = 0
   const result = await runExploreRound(from, {
     now: () => clock,
@@ -91,7 +91,7 @@ test('형태가 다른 응답으로 ERROR가 나도 기록은 던지지 않는�
 test('첫 배치가 오류로 끝난 뒤의 더 찾기는 시작 상태가 같아도 더 찾기로 남는다', async () => {
   const failed = await run([{ ms: 200, error: new Error('503') }])
   assert.deepEqual(failed.state, INITIAL_STATE)
-  const { timing } = await run([{ ms: 300, states: one }], { first: false, from: failed.state })
+  const { timing } = await run([{ ms: 300, states: one }], { kind: 'more', from: failed.state })
   assert.equal(timing.first, false)
 })
 
@@ -100,7 +100,7 @@ test('더 찾기는 이번 탐색에서 늘어난 것만 센다', async () => {
   const from = { ...before.state, nextOffset: 5 }
   const { timing } = await run(
     [{ ms: 400, states: none }, { ms: 600, states: ['ON_LOAN', 'UNKNOWN', 'UNKNOWN', 'NOT_HELD', 'NOT_HELD'] }],
-    { first: false, from, startMs: 50_000 },
+    { kind: 'more', from, startMs: 50_000 },
   )
   assert.deepEqual(pick(timing), [1000, 2, 600]) // 앞 탐색의 소장 1곳을 첫 결과로 보지 않는다
   assert.deepEqual([timing.checked, timing.found, timing.unknown], [10, 1, 2])
@@ -108,7 +108,7 @@ test('더 찾기는 이번 탐색에서 늘어난 것만 센다', async () => {
 
 test('결과 전에 떠나면 첫 결과 시각은 없고, 진행 중이던 배치는 그때까지 걸린 시간으로 넣는다', () => {
   for (const end of ['LEFT', 'USER'] as const) {
-    const r = new RoundRecorder(true, INITIAL_STATE, 0)
+    const r = new RoundRecorder('first', INITIAL_STATE, 0)
     r.batchStarted(0)
     r.batchEnded(300)
     r.batchStarted(310)
@@ -119,7 +119,7 @@ test('결과 전에 떠나면 첫 결과 시각은 없고, 진행 중이던 배�
 })
 
 test('결과가 나온 뒤에 떠나면 첫 결과 시각을 남긴다', () => {
-  const r = new RoundRecorder(true, INITIAL_STATE, 0)
+  const r = new RoundRecorder('first', INITIAL_STATE, 0)
   r.batchStarted(0)
   r.batchEnded(400)
   r.shown({ found: [item(0, 'AVAILABLE')], unknown: [], seen: ['L0'], nextOffset: 5 }, 400)
@@ -128,7 +128,7 @@ test('결과가 나온 뒤에 떠나면 첫 결과 시각을 남긴다', () => {
 })
 
 test('한 탐색은 한 번만: 떠남을 보낸 뒤 돌아와 끝나도 다시 주지 않는다', async () => {
-  const r = new RoundRecorder(true, INITIAL_STATE, 0)
+  const r = new RoundRecorder('first', INITIAL_STATE, 0)
   r.batchStarted(0)
   assert.equal(r.finish('LEFT', 100)?.end, 'LEFT')
   r.batchEnded(5000)
@@ -139,7 +139,7 @@ test('한 탐색은 한 번만: 떠남을 보낸 뒤 돌아와 끝나도 다시 
 
 /** 100ms에 네트워크 오류로 끝나 전송을 미뤄 둔 탐색 */
 function heldError() {
-  const r = new RoundRecorder(true, INITIAL_STATE, 0)
+  const r = new RoundRecorder('first', INITIAL_STATE, 0)
   r.batchStarted(0)
   r.batchEnded(100)
   r.hold('ERROR', 100)
@@ -162,7 +162,18 @@ test('미룬 사이 떠나면 LEFT로 남기되, 오류 화면을 보던 시간�
 })
 
 test('미룬 것이 없으면 release는 아무것도 주지 않고 탐색도 끝내지 않는다', () => {
-  const r = new RoundRecorder(true, INITIAL_STATE, 0)
+  const r = new RoundRecorder('first', INITIAL_STATE, 0)
   assert.equal(r.release(), null)
   assert.equal(r.finish('GOAL', 500)?.end, 'GOAL')
+})
+
+test('기준을 바꿔 다시 찾는 탐색은 끝나도 떠나도 기록을 주지 않는다(상세 한 번에 첫 탐색은 하나)', () => {
+  const done = new RoundRecorder('restart', INITIAL_STATE, 0)
+  done.batchStarted(0)
+  done.batchEnded(100)
+  assert.equal(done.finish('GOAL', 100), null)
+  assert.equal(new RoundRecorder('restart', INITIAL_STATE, 0).finish('LEFT', 100), null)
+  const failed = new RoundRecorder('restart', INITIAL_STATE, 0)
+  failed.hold('ERROR', 100)
+  assert.equal(failed.release(), null)
 })

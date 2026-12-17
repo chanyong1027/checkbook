@@ -4,7 +4,7 @@ import { ApiError } from '../../api/errors.ts'
 import type { PublicLibraryBatchItem } from '../../types'
 import { sendLibRound } from '../../utils/beacon.ts'
 import { RoundDeadlineError, runExploreRound } from './exploreLoop.ts'
-import { RoundRecorder, type RoundEnd } from './exploreTiming.ts'
+import { RoundRecorder, type RoundEnd, type RoundKind } from './exploreTiming.ts'
 import {
   INITIAL_STATE,
   mergeRetry,
@@ -75,14 +75,14 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
   const originRef = useRef(origin)
   originRef.current = origin
 
-  // first는 상태로 알 수 없어 부르는 쪽이 준다(첫 배치가 오류로 끝나면 더 찾기도 INITIAL_STATE에서 시작한다)
-  const explore = useCallback(async (from: ExplorerState, first: boolean) => {
+  // kind는 상태로 알 수 없어 부르는 쪽이 준다(첫 배치가 오류로 끝나면 더 찾기도 INITIAL_STATE에서 시작한다)
+  const explore = useCallback(async (from: ExplorerState, kind: RoundKind) => {
     const current = originRef.current
     if (!current) return
     const gen = ++generation.current
     abortRef.current?.abort()
     releaseRound()
-    const recorder = new RoundRecorder(first, from, performance.now())
+    const recorder = new RoundRecorder(kind, from, performance.now())
     recorderRef.current = recorder
     setRunning(true)
     setStop(null)
@@ -133,6 +133,8 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
   stopRef.current = stop
   // 마지막으로 탐색을 시작한 책·기준. 모드를 오가도(enabled 꺼짐→켜짐) 같은 기준이면 결과를 지우지 않고 이어 본다
   const startedFor = useRef<string | null>(null)
+  /** 첫 탐색을 이미 시작한 책. 같은 책에서 기준을 바꿔 다시 찾는 것은 첫 탐색으로 세지 않는다(비컨 t=lib) */
+  const firstRoundFor = useRef<string | null>(null)
 
   useEffect(() => {
     const target = `${isbn13}|${key}`
@@ -162,7 +164,11 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
     setFatal(false)
     setRetrying(false)
     setRunning(false)
-    if (originRef.current) explore(INITIAL_STATE, true)
+    if (originRef.current) {
+      const kind = firstRoundFor.current === isbn13 ? 'restart' : 'first'
+      firstRoundFor.current = isbn13
+      explore(INITIAL_STATE, kind)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isbn13, key, enabled])
 
@@ -181,6 +187,7 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
     generation.current++
     abortRef.current?.abort()
     startedFor.current = null // Strict Mode의 가짜 언마운트 뒤 다시 붙을 때 새로 시작하게
+    firstRoundFor.current = null
   }, [])
 
   const stopNow = useCallback(() => {
@@ -191,7 +198,7 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
     cutRound('USER')
   }, [cutRound])
 
-  const more = useCallback(() => explore(stateRef.current, false), [explore])
+  const more = useCallback(() => explore(stateRef.current, 'more'), [explore])
 
   /** 확인 못 한 곳을 5곳까지 다시 확인한다. 진행 위치·거리는 지킨다 */
   const retrySeq = useRef(0)
