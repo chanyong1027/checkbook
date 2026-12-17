@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { getNearbyLibraryBatch, getSavedLibraryBatch } from '../../api'
 import { ApiError } from '../../api/errors.ts'
 import type { PublicLibraryBatchItem } from '../../types'
+import { sendLibRound } from '../../utils/beacon.ts'
 import { RoundDeadlineError, runExploreRound } from './exploreLoop.ts'
+import { RoundRecorder, type RoundEnd, type RoundKind } from './exploreTiming.ts'
 import {
   INITIAL_STATE,
   mergeRetry,
@@ -25,6 +27,13 @@ export function lookupErrorMessage(err: unknown, fallback: string): string {
   }
   return fallback
 }
+
+/**
+ * Firefox·Safari는 다른 페이지로 이동을 시작할 때 진행 중인 요청을 끊어, 이탈이 네트워크 오류로 보인다(12-17 세 엔진으로 확인).
+ * 응답을 아예 못 받은 오류는 이만큼 기다렸다 보내고, 그사이 페이지가 사라지면 LEFT로 남긴다.
+ * 한계: 다음 페이지 응답이 이보다 늦으면 이탈이 ERROR로, 진짜 오류 직후 탭을 닫으면 오류가 LEFT로 남는다
+ */
+const NETWORK_ERROR_HOLD_MS = 3_000
 
 function originKey(origin: LibraryOrigin | null): string {
   if (!origin) return ''
@@ -52,17 +61,29 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
   const [fatal, setFatal] = useState(false)
   const generation = useRef(0)
   const abortRef = useRef<AbortController | null>(null)
+  /** 이번 탐색의 시간 기록(비컨 t=lib). 이미 보냈으면 finish가 null을 준다 */
+  const recorderRef = useRef<RoundRecorder | null>(null)
+  /** 미뤄 둔 네트워크 오류가 있으면 바로 보낸다 */
+  const releaseRound = useCallback(() => sendLibRound(recorderRef.current?.release() ?? null), [])
+  /** 탐색을 중간에 끊을 때. 진행 중인 탐색이 없으면 아무것도 보내지 않는다 */
+  const cutRound = useCallback((end: RoundEnd) => {
+    sendLibRound(recorderRef.current?.finish(end, performance.now()) ?? null)
+  }, [])
   const stateRef = useRef(state)
   stateRef.current = state
   const key = originKey(origin)
   const originRef = useRef(origin)
   originRef.current = origin
 
-  const explore = useCallback(async (from: ExplorerState) => {
+  // kind는 상태로 알 수 없어 부르는 쪽이 준다(첫 배치가 오류로 끝나면 더 찾기도 INITIAL_STATE에서 시작한다)
+  const explore = useCallback(async (from: ExplorerState, kind: RoundKind) => {
     const current = originRef.current
     if (!current) return
     const gen = ++generation.current
     abortRef.current?.abort()
+    releaseRound()
+    const recorder = new RoundRecorder(kind, from, performance.now())
+    recorderRef.current = recorder
     setRunning(true)
     setStop(null)
     setError(null)
@@ -70,30 +91,41 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
     const result = await runExploreRound(from, {
       now: () => performance.now(),
       isCancelled: () => gen !== generation.current,
-      onBatch: setState,
+      onBatch: next => {
+        setState(next)
+        recorder.shown(next, performance.now())
+      },
       fetchBatch: async (offset, remainingMs) => {
         const controller = new AbortController()
         abortRef.current = controller
         // 서버 배치 마감(2.2초)과 별개로, 네트워크가 멈춰도 탐색 전체 10초를 넘기지 않게 끊는다
         let timedOut = false
         const timer = setTimeout(() => { timedOut = true; controller.abort() }, remainingMs)
+        recorder.batchStarted(performance.now())
         try {
           return await getNearbyLibraryBatch(isbn13, current, offset, controller.signal, titleRef.current)
         } catch (err) {
           throw timedOut ? new RoundDeadlineError() : err
         } finally {
           clearTimeout(timer)
+          recorder.batchEnded(performance.now())
         }
       },
     })
     if (result.cancelled || gen !== generation.current) return
+    if (result.stop === 'ERROR' && !(result.error instanceof ApiError)) {
+      recorder.hold('ERROR', performance.now())
+      setTimeout(() => sendLibRound(recorder.release()), NETWORK_ERROR_HOLD_MS)
+    } else {
+      sendLibRound(recorder.finish(result.stop, performance.now()))
+    }
     if (result.stop === 'ERROR') {
       setError(lookupErrorMessage(result.error, '도서관을 더 찾지 못했어요. 잠시 뒤 다시 시도해 주세요'))
       setFatal(result.error instanceof ApiError && result.error.status === 400)
     }
     setRunning(false)
     setStop(result.stop)
-  }, [isbn13])
+  }, [isbn13, releaseRound])
 
   const runningRef = useRef(running)
   runningRef.current = running
@@ -101,6 +133,8 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
   stopRef.current = stop
   // 마지막으로 탐색을 시작한 책·기준. 모드를 오가도(enabled 꺼짐→켜짐) 같은 기준이면 결과를 지우지 않고 이어 본다
   const startedFor = useRef<string | null>(null)
+  /** 첫 탐색을 이미 시작한 책. 같은 책에서 기준을 바꿔 다시 찾는 것은 첫 탐색으로 세지 않는다(비컨 t=lib) */
+  const firstRoundFor = useRef<string | null>(null)
 
   useEffect(() => {
     const target = `${isbn13}|${key}`
@@ -111,6 +145,7 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
         abortRef.current?.abort()
         setRunning(false)
         setStop('USER')
+        cutRound('USER')
       }
       return
     }
@@ -121,20 +156,38 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
     startedFor.current = target
     generation.current++
     abortRef.current?.abort()
+    releaseRound()
+    recorderRef.current = null // 탐색 중 책·기준이 바뀌면 앞 탐색은 보내지 않는다(뜻이 섞인다)
     setState(INITIAL_STATE)
     setStop(null)
     setError(null)
     setFatal(false)
     setRetrying(false)
     setRunning(false)
-    if (originRef.current) explore(INITIAL_STATE)
+    if (originRef.current) {
+      const kind = firstRoundFor.current === isbn13 ? 'restart' : 'first'
+      firstRoundFor.current = isbn13
+      explore(INITIAL_STATE, kind)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isbn13, key, enabled])
+
+  useEffect(() => {
+    // 탭 닫기·새로고침·다른 사이트로 가면 React 정리 코드가 돌지 않아 pagehide도 듣는다(끝난 탐색이면 아무것도 안 보낸다)
+    const leave = () => cutRound('LEFT')
+    window.addEventListener('pagehide', leave)
+    return () => {
+      window.removeEventListener('pagehide', leave)
+      releaseRound() // 앱 안 이동은 요청을 끊지 않으니, 기다리던 오류는 진짜 오류다
+      leave()
+    }
+  }, [cutRound, releaseRound])
 
   useEffect(() => () => {
     generation.current++
     abortRef.current?.abort()
     startedFor.current = null // Strict Mode의 가짜 언마운트 뒤 다시 붙을 때 새로 시작하게
+    firstRoundFor.current = null
   }, [])
 
   const stopNow = useCallback(() => {
@@ -142,9 +195,10 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
     abortRef.current?.abort()
     setRunning(false)
     setStop('USER')
-  }, [])
+    cutRound('USER')
+  }, [cutRound])
 
-  const more = useCallback(() => explore(stateRef.current), [explore])
+  const more = useCallback(() => explore(stateRef.current, 'more'), [explore])
 
   /** 확인 못 한 곳을 5곳까지 다시 확인한다. 진행 위치·거리는 지킨다 */
   const retrySeq = useRef(0)

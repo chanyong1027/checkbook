@@ -10,6 +10,7 @@ import http.server
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -730,6 +731,75 @@ def id_day(n, active=(), visitors=()):
     """그날 /ev 줄: active는 검색한 ID 번호, visitors는 홈만 본 ID 번호"""
     return [ev(f"t=act&k=search&id={vid(i)}", at=utc(2, n)) for i in active] + \
         [ev(f"t=visit&lib=0&id={vid(i)}", at=utc(2, n)) for i in visitors]
+
+
+def lib(s="GOAL", w=1, f=640, e=1310, h=5, u=0):
+    """화면이 보내는 t=lib 쿼리(frontend/src/utils/beacon.ts libParams)"""
+    return f"t=lib&w={w}&s={s}&f={f}&fb=1&mb=330&e={e}&bc=2&c=10&h={h}&u={u}"
+
+
+class LibraryBeaconTest(unittest.TestCase):
+
+    def count(self, *queries):
+        return r.summarize_access([ev(q) for q in queries], START, END).beacon.library
+
+    def test_2초_넘음은_첫_결과_시각으로_결과_없이_떠났으면_그때까지로_본다(self):
+        s = self.count(lib(f=2000), lib(f=2001), lib(f=500, e=9000),  # 첫 결과가 빨랐으면 끝이 늦어도 아니다
+                       lib("LEFT", f="-", e=2001, h=0), lib("USER", f="-", e=2001, h=0), lib("USER", f="-", e=1500, h=0))
+        self.assertEqual((s.rounds, s.slow), (6, 3))
+
+    def test_미확정은_오류로_끝났거나_확인_못_한_곳이_있는_0곳이다(self):
+        s = self.count(lib("ERROR", h=0), lib("TIME", h=0), lib("EXHAUSTED", h=0, u=1), lib("ROUND_LIMIT", h=0, u=3),
+                       lib("EXHAUSTED", h=0), lib("ROUND_LIMIT", h=0),  # 확정 미소장
+                       lib("ERROR", h=1), lib("TIME", h=2, u=1),  # 찾았으면 미확정이 아니다
+                       lib("LEFT", f="-", h=0), lib("USER", f="-", h=0, u=1))  # 떠남·중지는 따로
+        self.assertEqual((s.rounds, s.unsettled, s.not_held, s.left, s.partial), (10, 4, 2, 1, 1))
+
+    def test_느리면서_미확정이면_두_지표에_모두_센다(self):
+        s = self.count(lib("TIME", f=9000, e=9000, h=0))
+        self.assertEqual((s.slow, s.unsettled), (1, 1))
+
+    def test_결과를_보고_떠난_것은_이탈이_아니다(self):
+        self.assertEqual(self.count(lib("LEFT", f=400, e=900, h=1)).left, 0)
+
+    def test_더_찾기는_따로_센다(self):
+        s = self.count(lib(), lib("ERROR", w=2, f=9000, h=0))
+        self.assertEqual((s.rounds, s.more, s.slow, s.unsettled), (1, 1, 0, 0))
+
+    def test_약속과_다른_줄은_세지_않고_따로_알린다(self):
+        s = self.count(lib("NEW_STOP"), lib(w=3), lib(f="abc"), lib(h=""), "t=lib")
+        self.assertEqual((s.rounds, s.malformed), (0, 5))
+        rep = r.build_report(DAY, FakeSources(access_extra=[ev("t=lib&s=NEW_STOP")]))
+        self.assertIn("형식이 다른 줄 1", r.render(rep))
+
+    def test_화면이_보내는_멈춘_이유를_모두_안다(self):
+        # 화면에 이유가 늘면 여기서 걸린다(안 걸리면 그 탐색이 통계에서 빠진다)
+        root = os.path.join(os.path.dirname(__file__), "..", "..", "..", "frontend", "src")
+        with open(os.path.join(root, "components", "library", "nearbyExplorer.ts"), encoding="utf-8") as f:
+            stops = f.read().split("export type ExploreStop =")[1].split("export interface")[0]
+        with open(os.path.join(root, "types", "index.ts"), encoding="utf-8") as f:
+            server = f.read().split("export type BatchStopReason =")[1].split("export ")[0]
+        names = set(re.findall(r"'([A-Z_]+)'", stops + server)) - {"NONE"}
+        self.assertEqual(names | {"LEFT"}, set(r.LIB_ENDS))
+
+    def test_방문과_DAU를_바꾸지_않는다(self):
+        base = [f"t=act&k=search&id={vid(1)}"]
+        a = r.summarize_access([ev(q) for q in base], START, END).beacon
+        b = r.summarize_access([ev(q) for q in base + [lib(), lib() + f"&id={vid(2)}"]], START, END).beacon
+        self.assertEqual((a.visitors, a.active, a.no_id), (b.visitors, b.active, b.no_id))
+        self.assertEqual(b.library.rounds, 2)
+
+    def test_보고서_칸에_건수와_비율이_나온다(self):
+        rep = r.build_report(DAY, FakeSources(access_extra=[ev(q) for q in (
+            lib(), lib(f=2500), lib("ERROR", h=0), lib("LEFT", f="-", h=0), lib(w=2))]))
+        text = r.render(rep)
+        self.assertIn("첫 탐색 4: 첫 결과 2초 넘음 1(25.0%) · 결과 미확정 1(25.0%) · 결과 전 이탈 1(25.0%)", text)
+        self.assertIn("확정 미소장 0 · 찾았지만 일부 확인 못 함 0 / 더 찾기 1", text)
+        self.assertNotIn("형식이 다른 줄", text)
+
+    def test_신호가_없는_날은_비율_없이_0이다(self):
+        text = r.render(r.build_report(DAY, FakeSources()))
+        self.assertIn("첫 탐색 0: 첫 결과 2초 넘음 0 · 결과 미확정 0 · 결과 전 이탈 0", text)
 
 
 class IdStoreTest(unittest.TestCase):

@@ -65,6 +65,11 @@ class ConvertTest(unittest.TestCase):
             out = noip.convert(before)
             self.assertEqual(out.split(b" ", 1)[1], before.split(b" ", 1)[1], target)
 
+    def test_도서관_탐색_신호는_값이_그대로_남는다(self):
+        # 모은 뒤 판단(첫 탐색 300건)은 이 사본으로 센다
+        target = b"/ev?t=lib&w=1&s=GOAL&f=640&fb=2&mb=330&e=1310&bc=2&c=10&h=5&u=0"
+        self.assertIn(b'"POST ' + target + b' HTTP/2.0"', noip.convert(line(target=target)))
+
     def test_모양이_틀린_ID도_원문을_남기지_않는다(self):
         out = noip.convert(line(target=b"/ev?t=act&k=search&id=hello-world"))
         self.assertNotIn(b"hello-world", out)

@@ -1,15 +1,17 @@
 /**
  * 사용 신호(비컨). 브라우저가 `/ev?…`로 짧은 POST를 보내면 Nginx가 앱에 넘기지 않고 204로 답하고 접근 로그에 그 줄만 남긴다
  * (앱 저장소 없음 — 접근 로그 14일, IP·ID를 날짜별 해시로 바꾼 사본, 하루 보고서의 활성 ID 파일 35일. 설계 notes/todo/2026-11-29-실사용-관측-빈틈.md "4번").
- * 싣는 것은 아래 네 가지뿐이다. 실패하거나 막혀도(광고 차단기) 화면 동작은 바뀌지 않는다.
+ * 싣는 것은 아래 다섯 가지뿐이다. 실패하거나 막혀도(광고 차단기) 화면 동작은 바뀌지 않는다.
  *   t=visit  탭당 한 번. lib=내 도서관 설정이 있는지
  *   t=act    검색 첫 쪽 실행, 상세 열기. k=search|detail(검색어·ISBN은 싣지 않는다)
  *   t=out    바깥 링크를 누를 때. k=링크 종류(data-out), from=sum이면 한눈 요약 칸
+ *   t=lib    주변 도서관 탐색 한 번이 끝나거나 탐색 중 떠날 때. 걸린 시간과 개수만(libParams)
  *   t=err    화면 JS 오류. m=메시지 앞 100자, at=파일:줄:칸
- * err을 뺀 셋에는 브라우저 ID(id=, visitorId.ts)를 싣는다. 통계를 끄거나(처리방침 스위치) 브라우저가 GPC를 보내면 아무것도 보내지 않는다.
+ * lib과 err을 뺀 셋에는 브라우저 ID(id=, visitorId.ts)를 싣는다. 통계를 끄거나(처리방침 스위치) 브라우저가 GPC를 보내면 아무것도 보내지 않는다.
  * 검색·상세 API 요청에는 ID를 싣지 않는다(ID와 검색어·본 책을 잇지 않는다 — 설계 notes/plans/2026-12-08-방문자-익명ID-설계.md).
  */
 import { LEGACY_ELIB_KEY, PREFERENCES_KEY, normalizePreferences, type KeyValueStore } from '../preferences/preferences.ts'
+import type { RoundTiming } from '../components/library/exploreTiming.ts'
 import { forgetVisitorId, newUuid, visitorId } from './visitorId.ts'
 
 export const BEACON_PATH = '/ev'
@@ -107,7 +109,7 @@ export interface SendOptions {
 
 /**
  * 실제로 보낼 값. 보내지 않을 때 null. 보낼 때마다 저장소를 다시 읽어 다른 탭에서 통계를 꺼도 다음 전송부터 멈춘다.
- * 통계 끔·GPC면 err까지 아무것도 보내지 않는다
+ * 통계 끔·GPC면 lib·err까지 아무것도 보내지 않는다
  */
 export function outgoing(params: Record<string, string>, local: KeyValueStore | null, opts: SendOptions): Record<string, string> | null {
   if (opts.gpc || statsOff(local)) {
@@ -118,7 +120,8 @@ export function outgoing(params: Record<string, string>, local: KeyValueStore | 
     forgetVisitorId(local)
     return params
   }
-  if (params.t === 'err') return params // 오류 메시지는 사람과 잇지 않는다
+  // 오류 메시지는 사람과 잇지 않고, 도서관 탐색은 사람이 아니라 탐색 단위로 세면 된다
+  if (params.t === 'err' || params.t === 'lib') return params
   const id = visitorId(local, opts.newId)
   // ID를 만드는 사이 다른 탭에서 끈 것이 이미 보이면 방금 만든 ID를 남기지 않는다(다른 탭의 저장은 늦게 보여 틈을 줄일 뿐이다.
   // 남은 ID는 다음 전송의 첫 검사에서 지워진다)
@@ -139,6 +142,34 @@ export function forgetIdIfNotSending(local: KeyValueStore | null, opts: Pick<Sen
 
 export function actParams(k: ActKind): Record<string, string> {
   return { t: 'act', k }
+}
+
+/** 정수로 맞추고 범위 밖은 자른다(로그에 정한 모양만 남게) */
+function whole(value: number, max: number): string {
+  return String(Math.min(max, Math.max(0, Math.round(value))))
+}
+
+const MAX_MS = 99_999
+
+/**
+ * 탐색 한 번의 시간과 개수. ISBN·좌표·도서관 코드는 싣지 않는다. 읽는 쪽은 deploy/report/first_week_report.py LibrarySummary
+ *   w 1=첫 탐색 2=더 찾기, s 끝난 이유, f 첫 결과까지 ms, fb 첫 결과가 나온 배치, mb 그때까지 가장 느린 배치 ms,
+ *   e 끝까지 ms, bc 보낸 배치, c 확인한 곳, h 찾은 소장 도서관, u 확인 못 한 곳. 없는 값은 '-'
+ */
+export function libParams(r: RoundTiming): Record<string, string> {
+  return {
+    t: 'lib',
+    w: r.first ? '1' : '2',
+    s: r.end,
+    f: r.firstResultMs == null ? '-' : whole(r.firstResultMs, MAX_MS),
+    fb: r.firstResultBatch == null ? '-' : whole(r.firstResultBatch, 4),
+    mb: whole(r.slowestBatchMs, MAX_MS),
+    e: whole(r.elapsedMs, MAX_MS),
+    bc: whole(r.batches, 4),
+    c: whole(r.checked, 20),
+    h: whole(r.found, 5),
+    u: whole(r.unknown, 20),
+  }
 }
 
 /** 브라우저의 Global Privacy Control 신호. 처리방침이 안내에 쓴다 */
@@ -289,4 +320,10 @@ export function startBeacon(): void {
 export function sendActivity(k: ActKind): void {
   if (typeof window === 'undefined') return
   send(actParams(k))
+}
+
+/** 주변 도서관 탐색 한 번. null(이미 보낸 탐색)이면 보내지 않는다 */
+export function sendLibRound(round: RoundTiming | null): void {
+  if (!round || typeof window === 'undefined') return
+  send(libParams(round))
 }

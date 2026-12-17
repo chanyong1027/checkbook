@@ -1,9 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  ErrorFilter, NO_STATS_KEY, SEND_VISITOR_ID, actParams, beaconUrl, dropFirstDay, hasSavedLibraries, isOutKind, outParamsOf, outgoing,
-  forgetIdIfNotSending, rejectionMessage, sendActivity, setStatsOff, statsOff, visitParams,
+  ErrorFilter, NO_STATS_KEY, SEND_VISITOR_ID, actParams, beaconUrl, dropFirstDay, hasSavedLibraries, isOutKind, libParams, outParamsOf, outgoing,
+  forgetIdIfNotSending, rejectionMessage, sendActivity, sendLibRound, setStatsOff, statsOff, visitParams,
 } from './beacon.ts'
+import type { RoundTiming } from '../components/library/exploreTiming.ts'
 import { VISITOR_ID_KEY } from './visitorId.ts'
 
 test('링크 종류는 정해 둔 값만 받는다', () => {
@@ -146,6 +147,33 @@ test('ID: visit·act·out에는 싣고 err에는 싣지 않는다', () => {
   assert.equal(beaconUrl(outgoing(actParams('detail'), local, on)!), `/ev?t=act&k=detail&id=${ID}`)
 })
 
+const ROUND: RoundTiming = {
+  first: true, end: 'GOAL', firstResultMs: 639.6, firstResultBatch: 2, slowestBatchMs: 330.2, elapsedMs: 1310.4,
+  batches: 2, checked: 10, found: 5, unknown: 0,
+}
+
+test('lib: 정수로 맞춰 정한 열쇠만 싣는다', () => {
+  assert.equal(beaconUrl(libParams(ROUND)), '/ev?t=lib&w=1&s=GOAL&f=640&fb=2&mb=330&e=1310&bc=2&c=10&h=5&u=0')
+  assert.equal(libParams({ ...ROUND, first: false }).w, '2')
+})
+
+test('lib: 없는 값은 -, 범위 밖은 자른다', () => {
+  const p = libParams({
+    ...ROUND, end: 'LEFT', firstResultMs: null, firstResultBatch: null,
+    slowestBatchMs: -3, elapsedMs: 1e9, batches: 9, checked: 99, found: 9, unknown: 99,
+  })
+  assert.deepEqual(p, { t: 'lib', w: '1', s: 'LEFT', f: '-', fb: '-', mb: '0', e: '99999', bc: '4', c: '20', h: '5', u: '20' })
+})
+
+test('lib: 브라우저 ID를 싣지 않고 새로 만들지도 않는다', () => {
+  const local = memoryStore()
+  assert.equal('id' in outgoing(libParams(ROUND), local, on)!, false)
+  assert.equal(local.map.has(VISITOR_ID_KEY), false)
+  const known = memoryStore({ [VISITOR_ID_KEY]: ID })
+  assert.deepEqual(outgoing(libParams(ROUND), known, on), libParams(ROUND))
+  assert.equal(known.map.get(VISITOR_ID_KEY), ID)
+})
+
 test('act에는 종류만 싣는다(검색어·ISBN 없음)', () => {
   assert.deepEqual(actParams('search'), { t: 'act', k: 'search' })
   assert.deepEqual(actParams('detail'), { t: 'act', k: 'detail' })
@@ -163,7 +191,7 @@ test('저장소가 막혔으면 ID 없이 보낸다', () => {
 
 test('통계 끔: 아무 신호도 보내지 않고 저장된 ID를 지운다', () => {
   const local = memoryStore({ [NO_STATS_KEY]: '1', [VISITOR_ID_KEY]: ID })
-  for (const p of [{ t: 'visit', lib: '0' }, actParams('detail'), { t: 'out', k: 'map' }, { t: 'err', m: 'x' }]) {
+  for (const p of [{ t: 'visit', lib: '0' }, actParams('detail'), { t: 'out', k: 'map' }, { t: 'err', m: 'x' }, libParams(ROUND)]) {
     assert.equal(outgoing(p, local, on), null)
   }
   assert.equal(local.map.has(VISITOR_ID_KEY), false)
@@ -257,14 +285,21 @@ test('보내는 길: sendActivity가 저장소·GPC를 실제로 읽고 보낸�
     assert.equal(q.get('id'), local.map.get(VISITOR_ID_KEY))
     assert.match(q.get('id') ?? '', /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
 
+    sendLibRound(ROUND)
+    assert.equal(sent.pop(), beaconUrl(libParams(ROUND)))
+    sendLibRound(null) // 이미 보낸 탐색
+    assert.equal(sent.length, 1)
+
     gpc = true
     sendActivity('detail')
+    sendLibRound(ROUND)
     assert.equal(sent.length, 1) // GPC면 보내지 않는다
     assert.equal(local.map.has(VISITOR_ID_KEY), false)
 
     gpc = false
     local.setItem(NO_STATS_KEY, '1')
     sendActivity('detail')
+    sendLibRound(ROUND)
     assert.equal(sent.length, 1) // 통계 끔이면 보내지 않는다
   } finally {
     g.window = savedWindow
