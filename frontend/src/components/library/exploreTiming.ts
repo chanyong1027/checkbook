@@ -37,6 +37,7 @@ export class RoundRecorder {
   private firstResultMs: number | null = null
   private firstResultBatch: number | null = null
   private finished = false
+  private held: { end: RoundEnd; at: number } | null = null
 
   constructor(first: boolean, from: ExplorerState, startedAt: number) {
     this.first = first
@@ -66,10 +67,24 @@ export class RoundRecorder {
     }
   }
 
-  /** 이 탐색의 기록. 한 번만 준다 — 떠남을 보낸 뒤 뒤로 가기로 돌아와 탐색이 끝나도 두 번 보내지 않게 */
-  finish(end: RoundEnd, at: number): RoundTiming | null {
+  /** 끝났지만 아직 보내지 않는다. 그사이 떠나면 finish('LEFT')가, 아니면 release가 기록을 준다 */
+  hold(end: RoundEnd, at: number): void {
+    this.held = { end, at }
+  }
+
+  /** 미뤄 둔 기록. 미룬 것이 없거나 이미 보냈으면 null */
+  release(): RoundTiming | null {
+    return this.held && this.finish(this.held.end, this.held.at)
+  }
+
+  /**
+   * 이 탐색의 기록. 한 번만 준다 — 떠남을 보낸 뒤 뒤로 가기로 돌아와 탐색이 끝나도 두 번 보내지 않게.
+   * 미뤄 둔 탐색은 실제로 끝난 때까지만 잰다(오류 화면을 보던 시간은 기다린 시간이 아니다)
+   */
+  finish(end: RoundEnd, now: number): RoundTiming | null {
     if (this.finished) return null
     this.finished = true
+    const at = this.held?.at ?? now
     this.batchEnded(at)
     const elapsedMs = at - this.startedAt
     const cutShort = end === 'LEFT' || end === 'USER'

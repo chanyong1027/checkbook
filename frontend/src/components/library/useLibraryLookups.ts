@@ -29,8 +29,9 @@ export function lookupErrorMessage(err: unknown, fallback: string): string {
 }
 
 /**
- * Firefox·Safari는 페이지를 떠날 때 진행 중인 요청을 pagehide보다 먼저 끊어, 이탈이 네트워크 오류로 보인다(12-17 세 엔진으로 확인).
- * 응답을 아예 못 받은 오류는 이만큼 기다렸다 보내고, 그사이 페이지가 사라지면 LEFT로 남긴다
+ * Firefox·Safari는 다른 페이지로 이동을 시작할 때 진행 중인 요청을 끊어, 이탈이 네트워크 오류로 보인다(12-17 세 엔진으로 확인).
+ * 응답을 아예 못 받은 오류는 이만큼 기다렸다 보내고, 그사이 페이지가 사라지면 LEFT로 남긴다.
+ * 한계: 다음 페이지 응답이 이보다 늦으면 이탈이 ERROR로, 진짜 오류 직후 탭을 닫으면 오류가 LEFT로 남는다
  */
 const NETWORK_ERROR_HOLD_MS = 3_000
 
@@ -62,8 +63,8 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
   const abortRef = useRef<AbortController | null>(null)
   /** 이번 탐색의 시간 기록(비컨 t=lib). 이미 보냈으면 finish가 null을 준다 */
   const recorderRef = useRef<RoundRecorder | null>(null)
-  /** 기다리는 중인 네트워크 오류 기록을 바로 보낸다 */
-  const heldErrorRef = useRef<(() => void) | null>(null)
+  /** 미뤄 둔 네트워크 오류가 있으면 바로 보낸다 */
+  const releaseRound = useCallback(() => sendLibRound(recorderRef.current?.release() ?? null), [])
   /** 탐색을 중간에 끊을 때. 진행 중인 탐색이 없으면 아무것도 보내지 않는다 */
   const cutRound = useCallback((end: RoundEnd) => {
     sendLibRound(recorderRef.current?.finish(end, performance.now()) ?? null)
@@ -80,7 +81,7 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
     if (!current) return
     const gen = ++generation.current
     abortRef.current?.abort()
-    heldErrorRef.current?.()
+    releaseRound()
     const recorder = new RoundRecorder(first, from, performance.now())
     recorderRef.current = recorder
     setRunning(true)
@@ -112,13 +113,11 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
       },
     })
     if (result.cancelled || gen !== generation.current) return
-    const endedAt = performance.now()
-    const report = () => sendLibRound(recorder.finish(result.stop, endedAt))
     if (result.stop === 'ERROR' && !(result.error instanceof ApiError)) {
-      heldErrorRef.current = report
-      setTimeout(report, NETWORK_ERROR_HOLD_MS)
+      recorder.hold('ERROR', performance.now())
+      setTimeout(() => sendLibRound(recorder.release()), NETWORK_ERROR_HOLD_MS)
     } else {
-      report()
+      sendLibRound(recorder.finish(result.stop, performance.now()))
     }
     if (result.stop === 'ERROR') {
       setError(lookupErrorMessage(result.error, '도서관을 더 찾지 못했어요. 잠시 뒤 다시 시도해 주세요'))
@@ -126,7 +125,7 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
     }
     setRunning(false)
     setStop(result.stop)
-  }, [isbn13])
+  }, [isbn13, releaseRound])
 
   const runningRef = useRef(running)
   runningRef.current = running
@@ -155,6 +154,7 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
     startedFor.current = target
     generation.current++
     abortRef.current?.abort()
+    releaseRound()
     recorderRef.current = null // 탐색 중 책·기준이 바뀌면 앞 탐색은 보내지 않는다(뜻이 섞인다)
     setState(INITIAL_STATE)
     setStop(null)
@@ -172,10 +172,10 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
     window.addEventListener('pagehide', leave)
     return () => {
       window.removeEventListener('pagehide', leave)
-      heldErrorRef.current?.() // 앱 안 이동은 요청을 끊지 않으니, 기다리던 오류는 진짜 오류다
+      releaseRound() // 앱 안 이동은 요청을 끊지 않으니, 기다리던 오류는 진짜 오류다
       leave()
     }
-  }, [cutRound])
+  }, [cutRound, releaseRound])
 
   useEffect(() => () => {
     generation.current++

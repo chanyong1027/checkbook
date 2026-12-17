@@ -745,8 +745,8 @@ class LibraryBeaconTest(unittest.TestCase):
 
     def test_2초_넘음은_첫_결과_시각으로_결과_없이_떠났으면_그때까지로_본다(self):
         s = self.count(lib(f=2000), lib(f=2001), lib(f=500, e=9000),  # 첫 결과가 빨랐으면 끝이 늦어도 아니다
-                       lib("LEFT", f="-", e=2001, h=0), lib("USER", f="-", e=1500, h=0))
-        self.assertEqual((s.rounds, s.slow), (5, 2))
+                       lib("LEFT", f="-", e=2001, h=0), lib("USER", f="-", e=2001, h=0), lib("USER", f="-", e=1500, h=0))
+        self.assertEqual((s.rounds, s.slow), (6, 3))
 
     def test_미확정은_오류로_끝났거나_확인_못_한_곳이_있는_0곳이다(self):
         s = self.count(lib("ERROR", h=0), lib("TIME", h=0), lib("EXHAUSTED", h=0, u=1), lib("ROUND_LIMIT", h=0, u=3),

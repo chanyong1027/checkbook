@@ -136,3 +136,33 @@ test('한 탐색은 한 번만: 떠남을 보낸 뒤 돌아와 끝나도 다시 
   const done = await run([{ ms: 300, states: one }])
   assert.equal(done.recorder.finish('LEFT', done.clock + 1000), null) // 끝난 뒤 화면을 떠남
 })
+
+/** 100ms에 네트워크 오류로 끝나 전송을 미뤄 둔 탐색 */
+function heldError() {
+  const r = new RoundRecorder(true, INITIAL_STATE, 0)
+  r.batchStarted(0)
+  r.batchEnded(100)
+  r.hold('ERROR', 100)
+  return r
+}
+
+test('미뤄 둔 오류는 끝난 때의 시간으로 한 번만 준다', () => {
+  const r = heldError()
+  const t = r.release()!
+  assert.deepEqual([t.end, t.firstResultMs, t.elapsedMs], ['ERROR', 100, 100])
+  assert.equal(r.release(), null)
+  assert.equal(r.finish('LEFT', 2500), null)
+})
+
+test('미룬 사이 떠나면 LEFT로 남기되, 오류 화면을 보던 시간은 기다린 시간에 넣지 않는다', () => {
+  const r = heldError()
+  const t = r.finish('LEFT', 2500)!
+  assert.deepEqual([t.end, t.firstResultMs, t.elapsedMs, t.slowestBatchMs], ['LEFT', null, 100, 100])
+  assert.equal(r.release(), null) // 3초 타이머가 뒤늦게 와도 다시 보내지 않는다
+})
+
+test('미룬 것이 없으면 release는 아무것도 주지 않고 탐색도 끝내지 않는다', () => {
+  const r = new RoundRecorder(true, INITIAL_STATE, 0)
+  assert.equal(r.release(), null)
+  assert.equal(r.finish('GOAL', 500)?.end, 'GOAL')
+})
