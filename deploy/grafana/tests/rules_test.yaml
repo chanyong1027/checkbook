@@ -286,6 +286,67 @@ tests:
         exp_alerts:
           - exp_labels: {tier: info, type: NEW}
 
+  - name: 인기대출을 월 12시까지 못 받으면 12:10부터 20:10까지만 울리고 만료 알림은 울리지 않는다
+    # 2026-12-28(월) 00:00 KST부터 1분 한 칸 — 12:10 = 730m, 20:10 = 1210m
+    start_timestamp: 2026-12-27T15:00:00Z
+    interval: 1m
+    input_series:
+      # 지난 월 04:00에 받음
+      - series: 'featured_snapshot_age_seconds{job="checkbook-app", slot="blue", type="LOAN"}'
+        values: '590400+60x1220'
+      - series: 'featured_snapshot_expiry_seconds{job="checkbook-app", slot="blue", type="LOAN"}'
+        values: '1798398000x1220'
+    alert_rule_test:
+      - eval_time: 720m
+        alertname: cb-featured-loan-missed
+        exp_alerts: []
+      - eval_time: 730m
+        alertname: cb-featured-loan-missed
+        exp_alerts:
+          - exp_labels: {tier: info, type: LOAN}
+      - eval_time: 1200m
+        alertname: cb-featured-loan-missed
+        exp_alerts:
+          - exp_labels: {tier: info, type: LOAN}
+      - eval_time: 1210m
+        alertname: cb-featured-loan-missed
+        exp_alerts: []
+      - eval_time: 730m
+        alertname: cb-featured-expired
+        exp_alerts: []
+
+  - name: 인기대출이 06시에 스스로 풀리면 울리지 않는다
+    # 2026-12-28(월) 00:00 KST부터 1분 한 칸 — 12:10 = 730m, 20:10 = 1210m
+    start_timestamp: 2026-12-27T15:00:00Z
+    interval: 1m
+    input_series:
+      - series: 'featured_snapshot_age_seconds{job="checkbook-app", slot="blue", type="LOAN"}'
+        values: '590400+60x359 0+60x860'
+    alert_rule_test:
+      - eval_time: 350m
+        alertname: cb-featured-loan-missed
+        exp_alerts: []
+      - eval_time: 730m
+        alertname: cb-featured-loan-missed
+        exp_alerts: []
+      - eval_time: 1200m
+        alertname: cb-featured-loan-missed
+        exp_alerts: []
+
+  - name: 인기대출을 일요일 밤에 받아 만료 전이어도 이번 월요일에 못 받으면 울린다
+    # 2026-12-28(월) 00:00 KST부터 1분 한 칸 — 12:10 = 730m, 20:10 = 1210m
+    start_timestamp: 2026-12-27T15:00:00Z
+    interval: 1m
+    input_series:
+      # 일 23:50에 받음 — 주중 배포 때 받은 경우와 같은 모양이고 월요일 0시 경계에 가장 가깝다
+      - series: 'featured_snapshot_age_seconds{job="checkbook-app", slot="blue", type="LOAN"}'
+        values: '600+60x1220'
+    alert_rule_test:
+      - eval_time: 730m
+        alertname: cb-featured-loan-missed
+        exp_alerts:
+          - exp_labels: {tier: info, type: LOAN}
+
   - name: 받은 적 없는(NaN) 섹션은 30분 뒤 울린다
     interval: 1m
     input_series:

@@ -37,7 +37,7 @@ class RuleSourceTest(unittest.TestCase):
     def test_featured_요약은_한국어_이름이다(self):
         # LOAN·BESTSELLER·NEW 같은 내부 이름 대신 화면에 보이는 섹션 이름으로 읽혀야 한다
         featured = [r for r in RULES if r.uid.startswith("cb-featured-")]
-        self.assertEqual(len(featured), 3)
+        self.assertEqual(len(featured), 4)
         for r in featured:
             self.assertIn(rules.FEATURED_NAME, r.summary, r.uid)
             self.assertNotIn("featured {{", r.summary, r.uid)
