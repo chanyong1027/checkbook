@@ -387,7 +387,7 @@ def build_rules():
         Rule(
             uid="cb-featured-expired", tier=INFO, title="featured 만료 1시간 넘음",
             impact="첫 화면 '" + FEATURED_NAME + "'에 지난 목록이 보입니다(검색·상세는 정상)",
-            first_check="인기대출이면 월 12시까지 매시 다시 받으니 기다림. 나머지는 04:00 'featured 갱신 실패' 알림이 같이 왔는지",
+            first_check="인기대출이면 월요일 12시까지는 매시 다시 받으니 기다림(그 뒤에 왔으면 다음 월요일까지 지난 목록). 나머지는 04:00 'featured 갱신 실패' 알림이 같이 왔는지",
             # 갱신이 안 돌았거나(배포·다운으로 04:00을 놓침) 계속 실패하면 만료 시각이 지나간다
             expr=f"time() - max by (type) (featured_snapshot_expiry_seconds{{{APP}}}) > 3600",
             for_="10m",
