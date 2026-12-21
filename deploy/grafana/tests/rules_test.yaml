@@ -151,7 +151,7 @@ tests:
         exp_alerts: []
 
   # ---------- 외부 호출 느림 ----------
-  - name: 1초 넘는 호출이 절반이면 공급자별로 울린다
+  - name: 밀리에서 1초 넘는 호출이 절반이면 울리고 정보나루는 전부 느려도 울리지 않는다(확인 못 함 비율이 맡음)
     interval: 1m
     input_series:
       - series: 'http_client_requests_seconds_count{job="checkbook-app", slot="blue", client_name="live-api.millie.co.kr", outcome="SUCCESS"}'
@@ -161,7 +161,7 @@ tests:
       - series: 'http_client_requests_seconds_count{job="checkbook-app", slot="blue", client_name="data4library.kr", outcome="SUCCESS"}'
         values: '0x10 0+2x60'
       - series: 'http_client_requests_seconds_bucket{job="checkbook-app", slot="blue", client_name="data4library.kr", outcome="SUCCESS", le="1.073741824"}'
-        values: '0x10 0+2x60'
+        values: '0x10 0+0x60'
     alert_rule_test:
       - eval_time: 70m
         alertname: cb-client-slow-burn
@@ -409,13 +409,13 @@ tests:
   - name: 서킷이 막은 호출이 있으면 울린다
     interval: 1m
     input_series:
-      - series: 'resilience4j_circuitbreaker_not_permitted_calls_total{job="checkbook-app", slot="blue", name="datanaru", kind="not_permitted"}'
+      - series: 'resilience4j_circuitbreaker_not_permitted_calls_total{job="checkbook-app", slot="blue", name="yes24", kind="not_permitted"}'
         values: '0x5 3x20'
     alert_rule_test:
       - eval_time: 7m
         alertname: cb-circuit-open
         exp_alerts:
-          - exp_labels: {tier: info, name: datanaru}
+          - exp_labels: {tier: info, name: yes24}
       - eval_time: 20m
         alertname: cb-circuit-open
         exp_alerts: []
@@ -505,7 +505,7 @@ tests:
         values: '0x30'
       - series: 'library_snapshot_refresh_failure_total{job="checkbook-app", slot="blue", cause="INVALID_RESPONSE"}'
         values: '0x30'
-      - series: 'resilience4j_circuitbreaker_not_permitted_calls_total{job="checkbook-app", slot="blue", name="datanaru", kind="not_permitted"}'
+      - series: 'resilience4j_circuitbreaker_not_permitted_calls_total{job="checkbook-app", slot="blue", name="yes24", kind="not_permitted"}'
         values: '0x30'
       - series: 'search_section_total{job="checkbook-app", slot="blue", section="NEW_BOOK", status="FAILED", reason="TIMEOUT"}'
         values: '0x30'

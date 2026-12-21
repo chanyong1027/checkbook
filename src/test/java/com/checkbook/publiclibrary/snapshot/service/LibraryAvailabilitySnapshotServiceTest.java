@@ -52,7 +52,7 @@ class LibraryAvailabilitySnapshotServiceTest {
     }
 
     @Test
-    void getAvailability_returnsFailed_whenRefresherFailsDueToCircuitOpen() {
+    void getAvailability_returnsFailed_whenRefresherFails() {
         when(reader.find("9781234567890", "LIB001")).thenReturn(Optional.empty());
         when(refresher.refresh("9781234567890", "LIB001")).thenReturn(LibraryAvailabilityResult.failed("LIB001"));
 

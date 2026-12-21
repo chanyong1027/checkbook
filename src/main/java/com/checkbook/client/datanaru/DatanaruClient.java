@@ -53,7 +53,7 @@ public class DatanaruClient {
                 .build();
     }
 
-    /** 사용자 요청 경로. 하루 예산 차단선이면 보내지 않고 DailyBudgetExceededException(서킷은 실패로 세지 않음). */
+    /** 사용자 요청 경로. 하루 예산 차단선이면 보내지 않고 DailyBudgetExceededException. */
     public DatanaruBookExistResult bookExist(String isbn13, String libCode) {
         budget.acquire(ExternalProvider.DATANARU);
         DatanaruBookExistResponse response;

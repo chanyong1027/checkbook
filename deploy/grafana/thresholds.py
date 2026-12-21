@@ -108,7 +108,10 @@ BASELINES = {
 #  두 곳의 느림은 다른 알림이 본다: YES24 식별은 섹션 실패(TIMEOUT), 카카오는 후보 검색 503(서버 5xx).
 #  잃는 것: YES24 추천 배치(categoryList, 읽기 상한 3초)는 1.07초를 넘을 수 있었는데 이제 이 알림으로는 안 본다
 #  (사용자 요청이 아니고, 실패하면 'featured 갱신 실패' 알림이 있다)
-SLOW_TARGETS = {p: v for p, v in BASELINES["slow"].items() if p not in ("yes24", "kakao")}
+# 정보나루도 뺀다(12-21 사용자 결정): 우리가 1.2초에서 끊어 느린 호출은 대부분 실패로 끝나고, 그건 '공공도서관 확인 못 함 비율'이
+#  사용자가 겪는 결과로 알린다. 한 사건에 두 알림이 함께 왔다.
+#  잃는 것: 느리지만 성공하는 상태는 다음 날 하루 보고서의 도서관 배치 p95로 안다
+SLOW_TARGETS = {p: v for p, v in BASELINES["slow"].items() if p not in ("yes24", "kakao", "datanaru")}
 
 # 검색 섹션 → 기대는 공급자. USED_BOOK은 링크만 만들어 실패하지 않으므로 뺀다
 SECTIONS = {

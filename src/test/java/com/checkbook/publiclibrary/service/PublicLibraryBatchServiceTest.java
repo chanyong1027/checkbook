@@ -431,12 +431,12 @@ class PublicLibraryBatchServiceTest {
     }
 
     @Test
-    void 실패_원인이_이유로_나가고_예산_소진이_서킷보다_먼저_중단_사유가_된다() {
+    void 실패_원인이_이유로_나가고_예산_소진이면_중단한다() {
         when(repository.findWithinRadius(LAT, LON, 10.0)).thenReturn(libs(4));
         when(snapshotService.getAvailability(eq(ISBN), anyString())).thenAnswer(inv -> {
             String code = inv.getArgument(1);
             return switch (code) {
-                case "L001" -> LibraryAvailabilityResult.failed(code, SnapshotFailureCause.CIRCUIT_OPEN);
+                case "L001" -> LibraryAvailabilityResult.failed(code, SnapshotFailureCause.UPSTREAM_ERROR);
                 case "L002" -> LibraryAvailabilityResult.failed(code, SnapshotFailureCause.DAILY_LIMIT);
                 case "L003" -> LibraryAvailabilityResult.failed(code, SnapshotFailureCause.INVALID_RESPONSE);
                 default -> new LibraryAvailabilityResult(code, true, true, SnapshotSourceStatus.SUCCESS);
@@ -446,19 +446,19 @@ class PublicLibraryBatchServiceTest {
         PublicLibraryBatchResponse response = service.nearby(ISBN, LAT, LON, 0, null);
 
         assertThat(response.items()).extracting(PublicLibraryBatchItem::reason).containsExactly(
-                LibraryCheckFailure.CIRCUIT_OPEN, LibraryCheckFailure.DAILY_LIMIT,
+                LibraryCheckFailure.UPSTREAM_ERROR, LibraryCheckFailure.DAILY_LIMIT,
                 LibraryCheckFailure.INVALID_RESPONSE, null);
         assertThat(response.stopReason()).isEqualTo(BatchStopReason.DAILY_LIMIT);
     }
 
     @Test
-    void 서킷만_열렸으면_CIRCUIT_OPEN으로_멈추고_형식_오류만이면_계속한다() {
+    void 호출_실패나_형식_오류가_섞여도_서버가_탐색을_멈추지_않는다() {
         when(repository.findWithinRadius(LAT, LON, 10.0)).thenReturn(libs(2));
         when(snapshotService.getAvailability(eq(ISBN), eq("L001")))
-                .thenReturn(LibraryAvailabilityResult.failed("L001", SnapshotFailureCause.CIRCUIT_OPEN));
+                .thenReturn(LibraryAvailabilityResult.failed("L001", SnapshotFailureCause.UPSTREAM_ERROR));
         when(snapshotService.getAvailability(eq(ISBN), eq("L002")))
                 .thenReturn(new LibraryAvailabilityResult("L002", true, true, SnapshotSourceStatus.SUCCESS));
-        assertThat(service.nearby(ISBN, LAT, LON, 0, null).stopReason()).isEqualTo(BatchStopReason.CIRCUIT_OPEN);
+        assertThat(service.nearby(ISBN, LAT, LON, 0, null).stopReason()).isEqualTo(BatchStopReason.NONE);
 
         when(snapshotService.getAvailability(eq(ISBN), eq("L001")))
                 .thenReturn(LibraryAvailabilityResult.failed("L001", SnapshotFailureCause.INVALID_RESPONSE));

@@ -8,7 +8,7 @@ public enum LibraryCheckFailure {
     TIMEOUT,
     /** 정보나루 호출 실패(타임아웃·오류 응답 등). */
     UPSTREAM_ERROR,
-    /** 정보나루 서킷이 열려 잠시 부르지 않음(장애 중). */
+    /** 지금은 내보내지 않는다(정보나루 서킷을 뺌, 2026-12-21). {@link BatchStopReason#CIRCUIT_OPEN}과 같은 이유로 남겼다. */
     CIRCUIT_OPEN,
     /** 오늘 정보나루 호출 예산을 다 써서 부르지 않음. */
     DAILY_LIMIT,

@@ -46,7 +46,7 @@ import java.util.stream.Collectors;
  * <p>
  * 옛 근처 도서관 조회(구 화면 더보기·통합 검색, 12-09 삭제)와 다른 점:
  * 후보는 반경 안 전체(20곳 상한 없음), 실패 기관도 UNKNOWN으로 응답에 남김, 예산 소진에도 503 대신 200.
- * 외부 호출은 같은 스냅샷·예산·서킷·풀 경로를 쓴다.
+ * 외부 호출은 같은 스냅샷·예산·풀 경로를 쓴다.
  */
 @Slf4j
 @Service
@@ -209,7 +209,6 @@ public class PublicLibraryBatchService {
         boolean anyRejected = false;
         boolean anyUnfinished = false;
         boolean anyDailyLimit = false;
-        boolean anyCircuitOpen = false;
         for (int i = 0; i < targets.size(); i++) {
             Target target = targets.get(i);
             CompletableFuture<LibraryAvailabilityResult> future = futures.get(i);
@@ -236,7 +235,6 @@ public class PublicLibraryBatchService {
                     state = LibraryState.UNKNOWN;
                     reason = toFailure(result.failureCause());
                     anyDailyLimit |= reason == LibraryCheckFailure.DAILY_LIMIT;
-                    anyCircuitOpen |= reason == LibraryCheckFailure.CIRCUIT_OPEN;
                 } else {
                     state = LibraryState.of(result.hasBook(), result.loanAvailable());
                 }
@@ -244,9 +242,8 @@ public class PublicLibraryBatchService {
             items.add(toItem(target, state, reason, searchLinks.linkFor(target.library().getLibCode(), keyword)));
         }
 
-        // 공급자 전체가 막힌 이유(예산·서킷)를 먼저 알린다 — 다음 배치도 같은 결과라 화면 안내가 달라진다
+        // 공급자 전체가 막힌 이유(예산)를 먼저 알린다 — 다음 배치도 같은 결과라 화면 안내가 달라진다
         BatchStopReason stopReason = anyDailyLimit ? BatchStopReason.DAILY_LIMIT
-                : anyCircuitOpen ? BatchStopReason.CIRCUIT_OPEN
                 : anyRejected ? BatchStopReason.POOL_BUSY
                 : anyUnfinished ? BatchStopReason.BATCH_DEADLINE
                 : BatchStopReason.NONE;
@@ -259,7 +256,6 @@ public class PublicLibraryBatchService {
             return LibraryCheckFailure.UPSTREAM_ERROR;
         }
         return switch (cause) {
-            case CIRCUIT_OPEN -> LibraryCheckFailure.CIRCUIT_OPEN;
             case DAILY_LIMIT -> LibraryCheckFailure.DAILY_LIMIT;
             case INVALID_RESPONSE -> LibraryCheckFailure.INVALID_RESPONSE;
             case UPSTREAM_ERROR -> LibraryCheckFailure.UPSTREAM_ERROR;

@@ -68,19 +68,6 @@ elibrary:
 cors:
   allowed-origins: http://localhost:3000
 
-resilience4j:
-  circuitbreaker:
-    instances:
-      datanaru:
-        sliding-window-size: 2
-        minimum-number-of-calls: 2
-        failure-rate-threshold: 50
-        wait-duration-in-open-state: 1s
-        permitted-number-of-calls-in-half-open-state: 1
-        ignore-exceptions:
-          - com.checkbook.client.datanaru.DatanaruResponseException
-          - com.checkbook.common.ratelimit.DailyBudgetExceededException
-
 # 공급자 예산 DB 동기화는 테스트가 직접 부른다 — 컨텍스트마다 도는 스케줄이 테스트 행과 섞이지 않게 사실상 끈다
 rate-limit:
   sync-interval-ms: 3600000

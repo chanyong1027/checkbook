@@ -213,8 +213,8 @@ async function openBookAndMoreToEnd(book: Book, origin: Origin) {
     rounds.push(rest)
     const fatal = sum.error != null && (sum.error as { status?: number }).status === 400
     if (state.nextOffset == null || sum.stop === 'DAILY_LIMIT' || fatal) break
-    // 화면의 canMore는 ERROR·CIRCUIT_OPEN 뒤에도 더 찾기를 열어 두지만, 사람이 장애 중에 끝없이 누르지는 않는다
-    if (sum.stop === 'ERROR' || sum.stop === 'CIRCUIT_OPEN' || ipLimitHit() || rounds.length >= MORE_ROUND_LIMIT) break
+    // CIRCUIT_OPEN은 서킷을 빼기 전(2026-12-21) 서버를 잴 때만 온다. 화면의 canMore는 이 셋 뒤에도 더 찾기를 열어 두지만, 사람이 장애 중에 끝없이 누르지는 않는다
+    if (sum.stop === 'ERROR' || sum.stop === 'ALL_UNKNOWN' || sum.stop === 'CIRCUIT_OPEN' || ipLimitHit() || rounds.length >= MORE_ROUND_LIMIT) break
     sleep(MORE_CLICK_SECONDS)
   }
   emit({ ...base(book, t0), rounds, totalChecked: state.seen.length, totalFound: state.found.length, search: await searchP })

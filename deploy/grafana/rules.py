@@ -304,8 +304,7 @@ def build_rules():
             runbook=[
                 "분포: Explore `histogram_quantile(0.99, sum by (le) (rate(http_client_requests_seconds_bucket"
                 "{client_name=\"{{ $labels.client_name }}\"}[30m])))`",
-                "실패도 같이 늘었는지: 밀리는 '검색 섹션 실패 소진율', 정보나루는 '공공도서관 확인 못 함 비율' 알림 확인"
-                "(새 화면은 통합 검색의 도서관 칸이 늘 SKIPPED라 섹션 실패에 안 잡힌다). 공급자 쪽이면 대응은 기다림",
+                "실패도 같이 늘었는지: '검색 섹션 실패 소진율' 알림 확인. 공급자 쪽이면 대응은 기다림",
             ],
             lazy_metrics=("http_client_requests_seconds_count", "http_client_requests_seconds_bucket")),
         Rule(
@@ -377,7 +376,7 @@ def build_rules():
             runbook=[
                 "로그: " + APP_LOGS + " | grep -A20 '스냅샷 저장 실패'",
                 "DB 연결·커넥션 풀 대기: Explore `max (hikaricp_connections_pending)`",
-                # 저장 실패는 서킷을 열지 않는다(서킷은 정보나루 건강만 잰다) — 막아 주는 건 하루 예산 차단선뿐
+                # 저장 실패로 늘어난 호출을 막아 주는 건 하루 예산 차단선뿐
                 "계속되면 캐시가 안 쌓여 같은 책도 매번 정보나루를 부른다 → 예산: Explore "
                 "`max by (provider) (external_budget_used{provider=\"datanaru\"})`",
             ]),
@@ -406,12 +405,14 @@ def build_rules():
             runbook=["시드 행만 있고 첫 갱신이 안 됨 — 로그에서 featured 갱신 기록 확인: " + APP_LOGS.replace("-1 hour", "-1 day")]),
         # ---------- 공공도서관 배치(D7-1, 결정 notes/decisions/2026-11-03-D7-1-알림규칙-결정.md) ----------
         # 새 화면은 통합 검색에 좌표를 보내지 않아 PUBLIC_LIBRARY 섹션이 늘 SKIPPED다 — 위 섹션 소진율이 도서관 실패를
-        # 더는 보지 못해 배치 응답(library.batch.items)으로 대신 본다. 서킷·예산·느림은 기존 규칙이 이미 잡는다.
+        # 더는 보지 못해 배치 응답(library.batch.items)으로 대신 본다. 예산은 기존 규칙이 잡는다. 정보나루의 서킷(없앰)·느림은
+        # 따로 알리지 않고 이 규칙이 결과로 알린다(결정 2026-12-21).
         # 문턱은 모두 판단값(공개 전이라 기준선 없음) — 공개 뒤 실제 값을 보고 고친다
         Rule(
             uid="cb-library-unknown-ratio", tier=INFO, title="공공도서관 확인 못 함 비율",
             impact="지도·목록에 '확인 못 함' 도서관이 많이 보입니다",
-            first_check="원인별 건수 — CIRCUIT_OPEN·DAILY_LIMIT이면 서킷·예산 알림과 같은 사건",
+            first_check="로그의 원인 — 시간 초과·5xx면 기다림, 429·401·403·'유효하지 않은 응답'이면 기다려도 안 나음(우리 호출량·키 확인), "
+                        "예산 소진이면 예산 알림과 같은 사건",
             # 20%: 평소 ≈0%, 5곳 중 1곳꼴로 '확인 못 함'이면 사용자가 체감한다. 1시간 20곳 이상: 몇 건뿐일 때의 오탐 방지.
             # 짧은 창 5분: 지금도 계속되는지(SRE Workbook, 다른 비율 규칙과 같은 모양)
             expr=ratio_rule_expr(_library_item_counts('state="UNKNOWN"'), _library_item_counts(""),
@@ -419,8 +420,12 @@ def build_rules():
             summary="공공도서관 배치에서 확인 못 한 기관 비율이 높습니다(" + PCT + ") — 지도·목록에 '확인 못 함'이 많이 보입니다",
             runbook=[
                 "원인별: Explore `sum by (cause) (increase(library_snapshot_refresh_failure_total[1h]))` "
-                "— CIRCUIT_OPEN·DAILY_LIMIT이면 '서킷 열림'·'예산' 알림과 같은 사건",
-                "중단 사유별: Explore `sum by (stop) (increase(library_batch_seconds_count[1h]))` — POOL_BUSY·BATCH_DEADLINE이면 우리 쪽 혼잡",
+                "— UPSTREAM_ERROR는 시간 초과·5xx·429·키 오류를 다 묶은 것, DAILY_LIMIT이면 '예산' 알림과 같은 사건",
+                "UPSTREAM_ERROR 나누기: Explore `sum by (status, outcome) "
+                "(increase(http_client_requests_seconds_count{client_name=\"data4library.kr\", uri=~\".*bookExist.*\"}[1h]))`, "
+                "429만은 `sum (increase(datanaru_rate_limited_total[1h]))`. 200뿐인데 늘면 키·한도 오류가 200에 담겨 온 것일 수 있다",
+                "중단 사유별: Explore `sum by (stop) (increase(library_batch_seconds_count[1h]))` — POOL_BUSY면 우리 쪽 혼잡, "
+                "BATCH_DEADLINE은 정보나루가 늦어도 난다(연결·읽기 상한이 따로라 합이 배치 마감을 넘음) — `executor_queued_tasks`가 쌓였으면 우리 쪽",
                 "로그: " + APP_LOGS + " | grep -E '정보나루 조회 실패|공공도서관 배치'",
             ]),
         Rule(
@@ -428,7 +433,7 @@ def build_rules():
             impact="일부 도서관이 '확인 못 함'으로 보이고 매번 다시 불러 하루 예산이 줄어듭니다",
             first_check="같은 도서관 반복인지(한 곳) 여러 곳인지(정보나루 응답 형식 변경)",
             # 5건/1시간: 한 도서관의 이상한 응답 1~2건은 넘기고, 형식이 통째로 바뀌면 금방 수십 건이 된다.
-            # 이 실패는 서킷도 열지 않고(응답은 옴) 캐시도 안 해(틀린 값을 저장하지 않음) 다른 알림에 안 잡힌다
+            # 건수가 적으면 '확인 못 함 비율'(1시간 20%·20곳)에 안 잡힌다. 캐시도 안 해(틀린 값을 저장하지 않음) 매번 되풀이된다
             expr=increase("library_snapshot_refresh_failure_total", f'{APP}, cause="INVALID_RESPONSE"', "1h") + " >= 5",
             summary="정보나루 소장 응답이 1시간에 " + COUNT + "번 형식이 틀렸습니다(값 비었거나 Y/N 아님) — 그 기관들은 '확인 못 함'으로 보이고 매번 다시 부릅니다",
             runbook=[
