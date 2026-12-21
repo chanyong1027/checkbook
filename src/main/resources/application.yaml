@@ -150,6 +150,7 @@ featured:
   loan:
     cron: "0 0 4 * * MON"
     # 04:00에 못 받았으면 같은 월요일 안에 매시 다시(결정 2026-12-21). 월요일을 넘기면 아래 7일이 지난 월~일이 아니게 된다
+    # 끝 시각을 바꾸면 알림이 보는 12:10도 같이 고친다(deploy/grafana/rules.py cb-featured-loan-missed)
     retry-cron: "0 0 5-12 * * MON"
     ttl-hours: 168
     # 정보나루 인기대출을 KST 어제까지 며칠로 셀지. 7 = 월 04:00 갱신 때 지난 월~일(결정 2026-12-07).

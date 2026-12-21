@@ -401,7 +401,8 @@ def build_rules():
         Rule(
             uid="cb-featured-loan-missed", tier=INFO, title="인기대출 이번 주 못 받음",
             impact="첫 화면 '" + FEATURED_NAME + "'이 다음 월요일까지 지난주 목록으로 보입니다(검색·상세는 정상)",
-            first_check="로그의 실패 이유 — 504·시간 초과면 정보나루 쪽(다음 월요일을 기다림), 매주 이어지면 정보나루에 문의",
+            first_check="로그의 실패 이유 — 504·시간 초과면 정보나루 쪽(다음 월요일을 기다림), 매주 이어지면 정보나루에 문의. "
+                        "20:10에 오는 '풀림'은 받았다는 뜻이 아니라 보는 시간이 끝난 것",
             # 월 04시와 05~12시 다시 받기(application.yaml featured.loan)가 끝난 12:10 KST에 '이번 월요일 0시 뒤로 받았나'를 본다.
             # 받은 지 지난 시간 > 월요일 0시부터 지난 시간이면 못 받은 것 — 지난번에 언제 받았는지와 상관없다.
             #  357000초 = epoch(1970-01-01 목 09:00 KST)부터 첫 월 12:10 KST. 43800초 = 0시~12:10. retry-cron을 바꾸면 같이 고친다
@@ -412,8 +413,7 @@ def build_rules():
             summary=FEATURED_NAME + " 목록을 이번 월요일 12시까지 받지 못했습니다(마지막으로 받은 지 {{ humanizeDuration $values.A.Value }})",
             runbook=[
                 "로그: " + APP_LOGS.replace("-1 hour", "-1 day") + " | grep -A10 'featured'",
-                "앱을 다시 띄우면 한 번 더 받지만, 화요일부터는 기간이 지난 월~일이 아니라 그날 기준 7일이다",
-                "20:10에 오는 '풀림'은 보는 시간이 끝난 것이지 받았다는 뜻이 아니다",
+                "로그에 갱신 실패가 있으면 앱을 다시 띄울 때 한 번 더 받는다(시도한 적이 없으면 받지 않음). 화요일부터는 기간이 지난 월~일이 아니라 그날 기준 7일이다",
             ]),
         Rule(
             uid="cb-featured-never-fetched", tier=INFO, title="featured 받은 적 없음",

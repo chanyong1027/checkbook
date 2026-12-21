@@ -297,7 +297,7 @@ tests:
       - series: 'featured_snapshot_expiry_seconds{job="checkbook-app", slot="blue", type="LOAN"}'
         values: '1798398000x1220'
     alert_rule_test:
-      - eval_time: 720m
+      - eval_time: 729m
         alertname: cb-featured-loan-missed
         exp_alerts: []
       - eval_time: 730m
@@ -330,6 +330,18 @@ tests:
         alertname: cb-featured-loan-missed
         exp_alerts: []
       - eval_time: 1200m
+        alertname: cb-featured-loan-missed
+        exp_alerts: []
+
+  - name: 인기대출을 월요일 0시 바로 뒤에 받았으면(기동 워밍업) 울리지 않는다
+    start_timestamp: 2026-12-27T15:00:00Z
+    interval: 1m
+    input_series:
+      # 00:10에 받음 — 기간이 어제까지 7일이라 지난 월~일이 맞다
+      - series: 'featured_snapshot_age_seconds{job="checkbook-app", slot="blue", type="LOAN"}'
+        values: '590400+60x9 0+60x1210'
+    alert_rule_test:
+      - eval_time: 730m
         alertname: cb-featured-loan-missed
         exp_alerts: []
 
