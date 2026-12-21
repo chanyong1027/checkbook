@@ -362,7 +362,10 @@ def build_rules():
             impact="첫 화면 '" + FEATURED_NAME + "'이 다음 갱신까지 지난 목록으로 보입니다",
             first_check="로그의 실패 이유(시간 초과·5xx·빈 응답) — 한 번이면 다음 갱신을 기다림, "
                         "같은 이유가 반복되면 우리 쪽(조회 조건·코드)을 볼 일",
-            expr=increase("featured_refresh_total", f'{APP}, result="failure"', "1h", by="type") + " > 0",
+            # 인기대출(LOAN)은 뺀다(결정 2026-12-21): 월요일 12시까지 매시 다시 받고, 그래도 못 받으면 아래
+            # '인기대출 이번 주 못 받음'이 온다.
+            # YES24 두 목록은 다시 받기가 없어 남긴다
+            expr=increase("featured_refresh_total", f'{APP}, result="failure", type!="LOAN"', "1h", by="type") + " > 0",
             summary=FEATURED_NAME + " 목록 갱신이 실패했습니다 — 다음 갱신까지 지난 목록이 나갑니다",
             runbook=["로그: " + APP_LOGS.replace("-1 hour", "-2 hour") + " | grep -A10 'featured'"]),
         Rule(
@@ -385,13 +388,31 @@ def build_rules():
             impact="첫 화면 '" + FEATURED_NAME + "'에 지난 목록이 보입니다(검색·상세는 정상)",
             first_check="04:00 'featured 갱신 실패' 알림이 같이 왔는지, 04:00에 배포·다운이 있었는지",
             # 갱신이 안 돌았거나(배포·다운으로 04:00을 놓침) 계속 실패하면 만료 시각이 지나간다
-            expr=f"time() - max by (type) (featured_snapshot_expiry_seconds{{{APP}}}) > 3600",
+            # 인기대출(LOAN)은 뺀다(결정 2026-12-21) — 05:10에 울려 12시까지의 다시 받기보다 빠르고, 주중에 받았으면 며칠 늦다. 다음 규칙이 맡는다
+            expr=f"time() - max by (type) (featured_snapshot_expiry_seconds{{{APP}, type!=\"LOAN\"}}) > 3600",
             for_="10m",
             # 값은 만료 뒤 지난 초(3600 넘음) — 사람이 읽는 시간(1h 10m 9s)으로
             summary=FEATURED_NAME + " 목록이 만료 뒤 {{ humanizeDuration $values.A.Value }}째 갱신 안 됨",
             runbook=[
                 "갱신 실패 알림이 있었는지, 04:00에 배포·다운이 있었는지 확인",
                 "로그: " + APP_LOGS.replace("-1 hour", "-1 day") + " | grep featured",
+            ]),
+        Rule(
+            uid="cb-featured-loan-missed", tier=INFO, title="인기대출 이번 주 못 받음",
+            impact="첫 화면 '" + FEATURED_NAME + "'이 다음 월요일까지 지난주 목록으로 보입니다(검색·상세는 정상)",
+            first_check="로그의 실패 이유 — 504·시간 초과면 정보나루 쪽(다음 월요일을 기다림), 매주 이어지면 정보나루에 문의. "
+                        "20:10에 오는 '풀림'은 받았다는 뜻이 아니라 보는 시간이 끝난 것",
+            # 월 04시와 05~12시 다시 받기(application.yaml featured.loan)가 끝난 12:10 KST에 '이번 월요일 0시 뒤로 받았나'를 본다.
+            # 받은 지 지난 시간 > 월요일 0시부터 지난 시간이면 못 받은 것 — 지난번에 언제 받았는지와 상관없다.
+            #  357000초 = epoch(1970-01-01 목 09:00 KST)부터 첫 월 12:10 KST. 43800초 = 0시~12:10. retry-cron을 바꾸면 같이 고친다
+            # 20:10까지만 본다: 낮 등급은 24시간마다 다시 알려, 창이 없으면 다음 월요일까지 매일 온다. 받은 적 없음(NaN)은 다음 규칙
+            expr=(f"min by (type) (featured_snapshot_age_seconds{{{APP}, type=\"LOAN\"}}) "
+                  "> (time() - 357000) % 604800 + 43800\n"
+                  "and on () (vector(time()) - 357000) % 604800 < 28800"),
+            summary=FEATURED_NAME + " 목록을 이번 월요일 12시까지 받지 못했습니다(마지막으로 받은 지 {{ humanizeDuration $values.A.Value }})",
+            runbook=[
+                "로그: " + APP_LOGS.replace("-1 hour", "-1 day") + " | grep -A10 'featured'",
+                "로그에 갱신 실패가 있으면 앱을 다시 띄울 때 한 번 더 받는다(시도한 적이 없으면 받지 않음). 화요일부터는 기간이 지난 월~일이 아니라 그날 기준 7일이다",
             ]),
         Rule(
             uid="cb-featured-never-fetched", tier=INFO, title="featured 받은 적 없음",
@@ -548,37 +569,26 @@ def build_rules():
                 "로그: " + APP_LOGS.replace("-1 hour", "-8 day") + " | grep '전자도서관 계약 확인'",
                 "월 09:17에 앱이 떠 있었는지(배포·다운), elibrary.contract-check.enabled가 켜져 있는지",
             ]),
-        # 공공도서관 목록 동기화(2026-11-03): 기동 150초 뒤와 월 04:40에 돌고 결과 카운터가 1 오른다.
-        # 기동 실행을 늦추는 건 첫 수집(60초 간격)이 0을 먼저 봐야 increase()가 그 실행을 세기 때문이다.
-        # 막히면 정보나루에서 빠진 도서관이 주변 후보로 남아 '확인 못 함'이 되고, 새 도서관은 묻지 않는다
-        Rule(
-            uid="cb-library-list-sync-failed", tier=INFO, title="공공도서관 목록 동기화 중단",
-            impact="정보나루 참여 도서관 목록이 이번에 갱신되지 않았습니다(빠진 도서관이 후보로 남음)",
-            first_check="로그의 사유 — too_many_removed면 정보나루 목록과 건수 비교",
-            expr=increase("public_library_sync_total", f'{APP}, result!="success"', "1h", by="result") + " > 0",
-            summary="공공도서관 목록 동기화가 {{ $labels.result }}로 끝나 목록을 바꾸지 않았습니다 — "
-                    "too_many_removed는 빠질 도서관이 설정 비율(max-removal-ratio)을 넘음, "
-                    "incomplete는 받은 목록이 numFound와 맞지 않음, failed는 호출 실패·오류 응답",
-            runbook=[
-                "사유·건수: Explore(로그) `" + LOKI_APP + ' |= "공공도서관 목록 동기화"`',
-                "too_many_removed면 정보나루 참여도서관 목록(사이트의 엑셀)과 건수를 비교한다 — 정말 많이 빠졌으면 "
-                "application.yaml public-library.list-sync.max-removal-ratio를 잠시 올려 배포하고 되돌린다",
-                "incomplete면 로그의 received·고유 코드를 본다: received < numFound면 덜 받음(일시 오류), "
-                "received는 맞는데 고유 코드가 모자라면 정보나루가 중복·코드 없는 항목을 준 것(이어지면 허용치를 코드로 정해야 함)",
-                "incomplete·failed가 한 번이면 다음 실행(배포 또는 월 04:40)을 기다린다. 이어지면 정보나루 공지·상태 확인",
-            ]),
+        # 공공도서관 목록 동기화(2026-11-03): 기동 150초 뒤와 매일 04:40에 돌고 결과 카운터가 1 오른다.
+        # 막히면 정보나루에서 빠진 도서관이 주변 후보로 남아 '확인 못 함'이 되고, 새 도서관은 묻지 않는다.
+        # 한 번 실패는 알리지 않는다(결정 2026-12-21): 다음 날 다시 하고, 받아도 할 일이 기다리는 것뿐이었다.
+        #  잃는 것: 사람이 볼 too_many_removed도 8일 뒤에 안다 — 목록은 안 바뀐 채라 급하지 않다
         Rule(
             uid="cb-library-list-sync-stale", tier=INFO, title="공공도서관 목록 동기화 멈춤",
             impact="빠진 도서관이 후보로 남고 새로 참여한 도서관은 조회하지 않습니다",
-            first_check="월 04:40에 앱이 떠 있었는지, public-library.list-sync가 켜져 있는지",
+            first_check="로그의 사유 — 매일 다시 하는데도 8일째라 기다려서 풀릴 일이 아님(정보나루 문의 또는 우리 설정)",
             # 계약 확인 멈춤과 같은 모양 — 지표가 7~8일 전에도 있었을 때만 본다. 성공만 센다(실패가 이어져도 울린다)
             expr=(f'sum (increase(public_library_sync_total{{{APP}, result="success"}}[8d]))\n'
                   f"and on () count (max_over_time(public_library_sync_total{{{APP}}}[1d] offset 7d)) > 0"),
             op="lt", value=1,
             summary="공공도서관 목록 동기화가 8일 넘게 성공하지 않았습니다 — 정보나루에서 빠진 도서관이 후보로 남을 수 있습니다",
             runbook=[
-                "로그: " + APP_LOGS.replace("-1 hour", "-8 day") + " | grep '공공도서관 목록 동기화'",
-                "public-library.list-sync.enabled가 켜져 있는지, 월 04:40에 앱이 떠 있었는지",
+                "사유·건수: Explore(로그) `" + LOKI_APP + ' |= "공공도서관 목록 동기화"`',
+                "빈 응답·호출 실패(incomplete·failed)가 이어지면 정보나루 공지를 보고 문의한다",
+                "too_many_removed면 정보나루 참여도서관 목록(사이트의 엑셀)과 건수를 비교한다 — 정말 많이 빠졌으면 "
+                "application.yaml public-library.list-sync.max-removal-ratio를 잠시 올려 배포하고 되돌린다",
+                "received는 numFound와 맞는데 고유 코드가 모자라면 정보나루가 중복·코드 없는 항목을 준 것(이어지면 허용치를 코드로 정해야 함)",
+                "로그가 아예 없으면 public-library.list-sync.enabled가 켜져 있는지, 04:40에 앱이 떠 있었는지",
             ]),
         # 의견 보내기(결정 2026-12-02): 앱은 지표만 올리고 본문은 Slack으로 내보내지 않는다. 1시간 창이라 조용하던 중 첫 의견에
         # 한 번 울리고 몰려 온 의견은 그 알림 하나로 묶인다(재알림 24시간). 해제는 마지막 의견 1시간 뒤(사용자 결정 2026-12-04).
