@@ -53,6 +53,15 @@ class FeaturedBooksSchedulerTest {
     }
 
     @Test
+    void 새벽_배포_때_받았어도_네_시_갱신이_실패했으면_다시_받는다() {
+        stubLoan(SnapshotStatus.FAILED, Instant.parse("2026-12-20T18:00:00Z"));   // 오늘(월) 03:00 KST
+
+        scheduler.retryLoan();
+
+        verify(refresher).refreshSection(FeaturedSectionType.LOAN);
+    }
+
+    @Test
     void 한_번도_못_받았으면_받는다() {
         stubLoan(SnapshotStatus.NEVER_FETCHED, null);
 

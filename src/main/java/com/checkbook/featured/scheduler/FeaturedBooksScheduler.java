@@ -3,6 +3,7 @@ package com.checkbook.featured.scheduler;
 import com.checkbook.featured.service.FeaturedBooksRefresher;
 import com.checkbook.featured.snapshot.domain.FeaturedSectionSnapshot;
 import com.checkbook.featured.snapshot.domain.FeaturedSectionType;
+import com.checkbook.featured.snapshot.domain.SnapshotStatus;
 import com.checkbook.featured.snapshot.repository.FeaturedSectionSnapshotRepository;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -56,7 +57,8 @@ public class FeaturedBooksScheduler {
     /**
      * 04:00에 인기대출을 못 받았으면 같은 날 낮 12시까지 매시 다시 받는다. 2026-12-21 04시에 두 번 504였는데 그날 오후에는 정상이었다 —
      * 바로 다시 부르기보다 시간을 벌리는 것이 맞고, 월요일 안이라 조회 기간(어제까지 7일)도 지난 월~일 그대로다.
-     * 실패 상태가 아니라 '오늘 받았는지'로 봐서 배포·다운으로 04:00을 놓친 경우도 여기서 받는다.
+     * '오늘 받았고 지금도 성공 상태'일 때만 건너뛴다. 상태만 보면 배포·다운으로 04:00을 놓친 경우를,
+     * 날짜만 보면 새벽 배포 때 받은 뒤 04:00에 실패한 경우를 놓친다(실패해도 받은 시각은 남는다).
      */
     @Scheduled(cron = "${featured.loan.retry-cron:0 0 5-12 * * MON}", zone = "Asia/Seoul")
     public void retryLoan() {
@@ -70,6 +72,7 @@ public class FeaturedBooksScheduler {
     private boolean loanFetchedToday() {
         LocalDate today = LocalDate.now(clock.withZone(KST));
         return snapshotRepository.findById(FeaturedSectionType.LOAN)
+                .filter(snapshot -> snapshot.getStatus() == SnapshotStatus.SUCCESS)
                 .map(FeaturedSectionSnapshot::getLastFetchedAt)
                 .filter(fetchedAt -> fetchedAt.atZone(KST).toLocalDate().equals(today))
                 .isPresent();
