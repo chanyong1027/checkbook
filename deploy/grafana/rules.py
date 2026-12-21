@@ -411,7 +411,7 @@ def build_rules():
         Rule(
             uid="cb-library-unknown-ratio", tier=INFO, title="공공도서관 확인 못 함 비율",
             impact="지도·목록에 '확인 못 함' 도서관이 많이 보입니다",
-            first_check="로그의 원인 — 시간 초과·5xx면 기다림, 429·401·403이면 기다려도 안 나음(우리 호출량·키 확인), "
+            first_check="로그의 원인 — 시간 초과·5xx면 기다림, 429·401·403·'유효하지 않은 응답'이면 기다려도 안 나음(우리 호출량·키 확인), "
                         "예산 소진이면 예산 알림과 같은 사건",
             # 20%: 평소 ≈0%, 5곳 중 1곳꼴로 '확인 못 함'이면 사용자가 체감한다. 1시간 20곳 이상: 몇 건뿐일 때의 오탐 방지.
             # 짧은 창 5분: 지금도 계속되는지(SRE Workbook, 다른 비율 규칙과 같은 모양)
@@ -422,8 +422,8 @@ def build_rules():
                 "원인별: Explore `sum by (cause) (increase(library_snapshot_refresh_failure_total[1h]))` "
                 "— UPSTREAM_ERROR는 시간 초과·5xx·429·키 오류를 다 묶은 것, DAILY_LIMIT이면 '예산' 알림과 같은 사건",
                 "UPSTREAM_ERROR 나누기: Explore `sum by (status, outcome) "
-                "(increase(http_client_requests_seconds_count{client_name=\"data4library.kr\"}[1h]))`, "
-                "429만은 `sum (increase(datanaru_rate_limited_total[1h]))`",
+                "(increase(http_client_requests_seconds_count{client_name=\"data4library.kr\", uri=~\".*bookExist.*\"}[1h]))`, "
+                "429만은 `sum (increase(datanaru_rate_limited_total[1h]))`. 200뿐인데 늘면 키·한도 오류가 200에 담겨 온 것일 수 있다",
                 "중단 사유별: Explore `sum by (stop) (increase(library_batch_seconds_count[1h]))` — POOL_BUSY면 우리 쪽 혼잡, "
                 "BATCH_DEADLINE은 정보나루가 늦어도 난다(연결·읽기 상한이 따로라 합이 배치 마감을 넘음) — `executor_queued_tasks`가 쌓였으면 우리 쪽",
                 "로그: " + APP_LOGS + " | grep -E '정보나루 조회 실패|공공도서관 배치'",
