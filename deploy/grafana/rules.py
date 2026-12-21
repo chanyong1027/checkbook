@@ -411,7 +411,8 @@ def build_rules():
         Rule(
             uid="cb-library-unknown-ratio", tier=INFO, title="공공도서관 확인 못 함 비율",
             impact="지도·목록에 '확인 못 함' 도서관이 많이 보입니다",
-            first_check="원인별 건수 — UPSTREAM_ERROR면 정보나루가 늦거나 실패한 것(대응은 기다림), DAILY_LIMIT이면 예산 알림과 같은 사건",
+            first_check="로그의 원인 — 시간 초과·5xx면 기다림, 429·401·403이면 기다려도 안 나음(우리 호출량·키 확인), "
+                        "예산 소진이면 예산 알림과 같은 사건",
             # 20%: 평소 ≈0%, 5곳 중 1곳꼴로 '확인 못 함'이면 사용자가 체감한다. 1시간 20곳 이상: 몇 건뿐일 때의 오탐 방지.
             # 짧은 창 5분: 지금도 계속되는지(SRE Workbook, 다른 비율 규칙과 같은 모양)
             expr=ratio_rule_expr(_library_item_counts('state="UNKNOWN"'), _library_item_counts(""),
@@ -419,8 +420,12 @@ def build_rules():
             summary="공공도서관 배치에서 확인 못 한 기관 비율이 높습니다(" + PCT + ") — 지도·목록에 '확인 못 함'이 많이 보입니다",
             runbook=[
                 "원인별: Explore `sum by (cause) (increase(library_snapshot_refresh_failure_total[1h]))` "
-                "— UPSTREAM_ERROR면 정보나루가 늦거나 실패한 것, DAILY_LIMIT이면 '예산' 알림과 같은 사건",
-                "중단 사유별: Explore `sum by (stop) (increase(library_batch_seconds_count[1h]))` — POOL_BUSY·BATCH_DEADLINE이면 우리 쪽 혼잡",
+                "— UPSTREAM_ERROR는 시간 초과·5xx·429·키 오류를 다 묶은 것, DAILY_LIMIT이면 '예산' 알림과 같은 사건",
+                "UPSTREAM_ERROR 나누기: Explore `sum by (status, outcome) "
+                "(increase(http_client_requests_seconds_count{client_name=\"data4library.kr\"}[1h]))`, "
+                "429만은 `sum (increase(datanaru_rate_limited_total[1h]))`",
+                "중단 사유별: Explore `sum by (stop) (increase(library_batch_seconds_count[1h]))` — POOL_BUSY면 우리 쪽 혼잡, "
+                "BATCH_DEADLINE은 정보나루가 늦어도 난다(연결·읽기 상한이 따로라 합이 배치 마감을 넘음) — `executor_queued_tasks`가 쌓였으면 우리 쪽",
                 "로그: " + APP_LOGS + " | grep -E '정보나루 조회 실패|공공도서관 배치'",
             ]),
         Rule(
@@ -428,7 +433,7 @@ def build_rules():
             impact="일부 도서관이 '확인 못 함'으로 보이고 매번 다시 불러 하루 예산이 줄어듭니다",
             first_check="같은 도서관 반복인지(한 곳) 여러 곳인지(정보나루 응답 형식 변경)",
             # 5건/1시간: 한 도서관의 이상한 응답 1~2건은 넘기고, 형식이 통째로 바뀌면 금방 수십 건이 된다.
-            # 이 실패는 캐시를 안 해(틀린 값을 저장하지 않음) 다른 알림에 안 잡힌다
+            # 건수가 적으면 '확인 못 함 비율'(1시간 20%·20곳)에 안 잡힌다. 캐시도 안 해(틀린 값을 저장하지 않음) 매번 되풀이된다
             expr=increase("library_snapshot_refresh_failure_total", f'{APP}, cause="INVALID_RESPONSE"', "1h") + " >= 5",
             summary="정보나루 소장 응답이 1시간에 " + COUNT + "번 형식이 틀렸습니다(값 비었거나 Y/N 아님) — 그 기관들은 '확인 못 함'으로 보이고 매번 다시 부릅니다",
             runbook=[

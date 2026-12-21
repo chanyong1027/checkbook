@@ -73,7 +73,8 @@ class LibraryAvailabilitySnapshotServiceIT extends PostgresIntegrationTest {
         });
 
         // 만료된 스냅샷이 있어도 옛 값을 꺼내지 않는다(D7-0 카드 1)
-        for (int i = 0; i < 20; i++) {
+        // 100번을 넘기는 이유: 설정 없이 서킷이 다시 붙으면 라이브러리 기본값이 100건부터 판단한다
+        for (int i = 0; i < 120; i++) {
             assertThat(snapshotService.getAvailability(ISBN, LIB_CODE).sourceStatus())
                     .isEqualTo(SnapshotSourceStatus.FAILED);
         }

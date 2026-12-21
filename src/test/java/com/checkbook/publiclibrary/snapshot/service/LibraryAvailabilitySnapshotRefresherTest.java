@@ -64,6 +64,8 @@ class LibraryAvailabilitySnapshotRefresherTest {
 
         assertThat(result).isEqualTo(LibraryAvailabilityResult.failed(LIB_CODE));
         verifyNoInteractions(persister);
+        assertThat(meterRegistry.get("library.snapshot.refresh.failure").tag("cause", "UPSTREAM_ERROR").counter().count())
+                .isEqualTo(1);
     }
 
     @Test

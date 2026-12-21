@@ -46,8 +46,8 @@ public class LibraryAvailabilitySnapshotRefresher {
      * 자리가 모자라 멀쩡한 조회를 막았다. 도서관 칸은 따로 부르는 API라 서킷이 아끼는 것은 기다리는 1.2초뿐이다.
      * 기다림은 호출 타임아웃·배치 마감이, 다른 칸으로 번지는 것은 전용 풀이, 호출 수는 하루 예산이 막는다.
      * <p>
-     * @Transactional 없음: HTTP 호출(최대 2초) 동안 DB 커넥션 점유 시
-     * fan-out 20개 × 2초 = HikariCP 기본 풀(10) 고갈 위험.
+     * @Transactional 없음: HTTP 호출(연결·읽기 각각 최대 1.2초) 동안 DB 커넥션을 쥐면
+     * 배치 하나가 5개씩 잡아 동시 두 배치로 HikariCP 기본 풀(10)이 바닥날 수 있다.
      */
     public LibraryAvailabilityResult refresh(String isbn13, String libCode) {
         DatanaruBookExistResult apiResult;
