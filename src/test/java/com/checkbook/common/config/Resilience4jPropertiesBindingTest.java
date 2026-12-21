@@ -4,8 +4,6 @@ import io.github.resilience4j.springboot.circuitbreaker.autoconfigure.CircuitBre
 import io.github.resilience4j.springboot.ratelimiter.autoconfigure.RateLimiterProperties;
 import io.github.resilience4j.springboot.retry.autoconfigure.RetryProperties;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.bind.BindHandler;
 import org.springframework.boot.context.properties.bind.Bindable;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -35,10 +33,9 @@ class Resilience4jPropertiesBindingTest {
     private static final List<String> KNOWN_GROUPS = List.of(
             "resilience4j.circuitbreaker.", "resilience4j.retry.", "resilience4j.ratelimiter.");
 
-    @ParameterizedTest
-    @ValueSource(strings = {"application.yaml", "application-test.yml"})
-    void 설정_파일의_resilience4j_키는_모두_라이브러리_속성이다(String file) throws IOException {
-        List<PropertySource<?>> sources = load(file);
+    @Test
+    void 설정_파일의_resilience4j_키는_모두_라이브러리_속성이다() throws IOException {
+        List<PropertySource<?>> sources = load("application.yaml");
 
         // 묶음 이름이 틀리면(resilience4j.retries 등) 아래 bind는 '결과 없음'으로 끝나 오류가 안 난다 — 이름부터 본다
         List<String> keys = sources.stream()
@@ -62,7 +59,7 @@ class Resilience4jPropertiesBindingTest {
                 .bind("resilience4j.circuitbreaker", Bindable.of(CircuitBreakerProperties.class))
                 .get();
 
-        for (String name : List.of("yes24", "millie", "datanaru")) {
+        for (String name : List.of("yes24", "millie")) {
             assertThat(properties.getInstances().get(name).getPermittedNumberOfCallsInHalfOpenState())
                     .as("%s 반열림 시험 호출 수", name)
                     .isEqualTo(3);

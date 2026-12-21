@@ -286,13 +286,4 @@ resilience4j:
         ignore-exceptions:
           # 예산 소진은 호출을 안 한 것이라 밀리 장애가 아니다
           - com.checkbook.common.ratelimit.DailyBudgetExceededException
-      datanaru:
-        sliding-window-size: 10
-        minimum-number-of-calls: 10
-        failure-rate-threshold: 50
-        wait-duration-in-open-state: 30s
-        permitted-number-of-calls-in-half-open-state: 3
-        ignore-exceptions:
-          - com.checkbook.client.datanaru.DatanaruResponseException
-          # 예산 소진은 호출을 안 한 것이라 정보나루 장애가 아니다 — 실패로 세면 서킷이 열린다
-          - com.checkbook.common.ratelimit.DailyBudgetExceededException
+      # 정보나루는 서킷을 두지 않는다(결정 2026-12-21) — 이유는 LibraryAvailabilitySnapshotRefresher.refresh
