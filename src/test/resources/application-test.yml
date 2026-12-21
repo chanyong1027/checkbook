@@ -20,6 +20,9 @@ spring:
 featured:
   warmup:
     enabled: false
+  # 월 05~12시 정각에 시험이 돌면 가짜 DatanaruClient를 부르게 되어 끈다(워밍업을 끈 이유와 같다)
+  loan:
+    retry-cron: "-"
 
 kakao:
   book:

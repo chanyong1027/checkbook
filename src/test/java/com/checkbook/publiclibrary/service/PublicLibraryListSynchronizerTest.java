@@ -19,6 +19,7 @@ import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -29,6 +30,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -49,7 +51,7 @@ class PublicLibraryListSynchronizerTest {
     private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     private final PublicLibraryListSynchronizer synchronizer =
             new PublicLibraryListSynchronizer(client, repository, overrideRepository, transactionTemplate, meterRegistry,
-                    0.10, PAGE_SIZE);
+                    0.10, PAGE_SIZE, Duration.ZERO, Duration.ZERO);
 
     @Test
     void 새_도서관은_넣고_빠진_도서관은_비활성으로_돌리고_있던_도서관은_정보를_고친다() {
@@ -126,6 +128,46 @@ class PublicLibraryListSynchronizerTest {
         assertThat(synchronizer.sync()).isEqualTo(Result.SUCCESS);
 
         assertThat(existing.get(0).isActive()).isFalse();
+    }
+
+    // 2026-12-21: 정보나루가 200에 빈 쪽을 섞어 줘서, 한 쪽만 비어도 목록 전체를 포기하고 일주일을 기다렸다
+    @Test
+    void 빈_쪽은_세_번까지_다시_불러_채워지면_이어서_받는다() {
+        List<PublicLibrary> existing = existing(6);
+        when(repository.findAll()).thenReturn(existing);
+        stubPages(IntStream.range(0, 6).mapToObj(i -> result(code(i), "새이름" + i, 37.5, 127.0)).toList());
+        DatanaruLibSrchPage empty = new DatanaruLibSrchPage(null, 0, List.of());
+        when(client.libSrchPage(2, PAGE_SIZE)).thenReturn(empty, empty, empty, page(6,
+                IntStream.range(3, 6).mapToObj(i -> result(code(i), "새이름" + i, 37.5, 127.0)).toList()));
+
+        assertThat(synchronizer.sync()).isEqualTo(Result.SUCCESS);
+
+        assertThat(existing).extracting(PublicLibrary::getName).allMatch(name -> name.startsWith("새이름"));
+        verify(client, times(1)).libSrchPage(1, PAGE_SIZE);
+    }
+
+    @Test
+    void 네_번_모두_빈_쪽이면_남은_쪽을_부르지_않고_아무것도_바꾸지_않는다(CapturedOutput output) {
+        stubPages(IntStream.range(0, 9).mapToObj(i -> result(code(i), "도서관" + i, 37.5, 127.0)).toList());
+        when(client.libSrchPage(2, PAGE_SIZE)).thenReturn(new DatanaruLibSrchPage(null, 0, List.of()));
+
+        assertThat(synchronizer.sync()).isEqualTo(Result.INCOMPLETE);
+
+        verify(client, times(4)).libSrchPage(2, PAGE_SIZE);
+        verify(client, never()).libSrchPage(3, PAGE_SIZE);
+        verify(repository, never()).saveAll(anyList());
+        assertThat(output).contains("2쪽이 4번 모두 빈 응답");
+    }
+
+    @Test
+    void 앱이_내려가면_쉬던_것을_멈추고_남은_쪽을_부르지_않는다() {
+        stubPages(IntStream.range(0, 6).mapToObj(i -> result(code(i), "도서관" + i, 37.5, 127.0)).toList());
+        Thread.currentThread().interrupt();
+
+        assertThat(synchronizer.sync()).isEqualTo(Result.FAILED);
+
+        assertThat(Thread.interrupted()).isTrue();
+        verify(client, never()).libSrchPage(2, PAGE_SIZE);
     }
 
     @Test

@@ -16,6 +16,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
@@ -52,6 +53,14 @@ public class PublicLibraryListSynchronizer {
     private static final int MAX_PAGES = 100;
     /** 좌표가 이만큼 넘게 바뀌면 경고. 건물 중심·입구 차이(수백 m)는 흔해서 그보다 크게 둔다 */
     static final double COORD_JUMP_WARN_KM = 1.0;
+    /**
+     * 정보나루가 200을 주면서 내용이 빈 쪽을 섞어 보낼 때가 있다(12-14~12-21 동기화 연속 실패). 한 쪽만 비어도 전부 포기하게 되므로
+     * 그 쪽만 다시 부른다. 상태가 나쁜 때는 몇 번을 불러도 비어 있어 3번만 하고 다음 날로 미룬다(결정 2026-12-21).
+     */
+    static final int EMPTY_PAGE_RETRIES = 3;
+    /** 연달아 부른 탓에 비는 것일 수도 있어(원인 미확인) 쪽 사이에도 쉰다 */
+    private static final Duration PAGE_INTERVAL = Duration.ofSeconds(1);
+    private static final Duration EMPTY_PAGE_RETRY_INTERVAL = Duration.ofSeconds(5);
 
     public enum Result {
         SUCCESS, INCOMPLETE, TOO_MANY_REMOVED, FAILED;
@@ -67,6 +76,8 @@ public class PublicLibraryListSynchronizer {
     private final TransactionTemplate transactionTemplate;
     private final double maxRemovalRatio;
     private final int pageSize;
+    private final Duration pageInterval;
+    private final Duration emptyPageRetryInterval;
     private final Map<Result, Counter> counters = new EnumMap<>(Result.class);
 
     @Autowired
@@ -75,19 +86,22 @@ public class PublicLibraryListSynchronizer {
                                          TransactionTemplate transactionTemplate, MeterRegistry meterRegistry,
                                          @Value("${public-library.list-sync.max-removal-ratio:0.10}") double maxRemovalRatio) {
         this(client, repository, overrideRepository, transactionTemplate, meterRegistry, maxRemovalRatio,
-                DEFAULT_PAGE_SIZE);
+                DEFAULT_PAGE_SIZE, PAGE_INTERVAL, EMPTY_PAGE_RETRY_INTERVAL);
     }
 
     PublicLibraryListSynchronizer(DatanaruClient client, PublicLibraryRepository repository,
                                   PublicLibraryCoordOverrideRepository overrideRepository,
                                   TransactionTemplate transactionTemplate, MeterRegistry meterRegistry,
-                                  double maxRemovalRatio, int pageSize) {
+                                  double maxRemovalRatio, int pageSize, Duration pageInterval,
+                                  Duration emptyPageRetryInterval) {
         this.client = client;
         this.repository = repository;
         this.overrideRepository = overrideRepository;
         this.transactionTemplate = transactionTemplate;
         this.maxRemovalRatio = maxRemovalRatio;
         this.pageSize = pageSize;
+        this.pageInterval = pageInterval;
+        this.emptyPageRetryInterval = emptyPageRetryInterval;
         // 결과마다 미리 0으로 만든다 — 알림 규칙이 '지표 사라짐'과 '8일 넘게 성공 없음'을 판단하려면 기동 때부터 있어야 한다
         for (Result result : Result.values()) {
             counters.put(result, Counter.builder("public.library.sync")
@@ -116,7 +130,15 @@ public class PublicLibraryListSynchronizer {
         Integer numFound = null;
         int received = 0;
         for (int pageNo = 1; pageNo <= MAX_PAGES; pageNo++) {
-            DatanaruLibSrchPage page = client.libSrchPage(pageNo, pageSize);
+            if (pageNo > 1) {
+                pause(pageInterval);
+            }
+            DatanaruLibSrchPage page = fetchPage(pageNo);
+            if (page.receivedCount() == 0) {
+                log.warn("공공도서관 목록 동기화 중단 — {}쪽이 {}번 모두 빈 응답: 1쪽 numFound={}, received={}",
+                        pageNo, EMPTY_PAGE_RETRIES + 1, numFound, received);
+                return null;
+            }
             if (pageNo == 1) {
                 numFound = page.numFound();
             } else if (!Objects.equals(page.numFound(), numFound)) {
@@ -142,6 +164,27 @@ public class PublicLibraryListSynchronizer {
             return null;
         }
         return byCode;
+    }
+
+    /** 빈 쪽이면 쉬었다가 다시 부른다. 호출 실패(예외)는 다시 하지 않고 그대로 올린다 — 다음 날 실행이 맡는다. */
+    private DatanaruLibSrchPage fetchPage(int pageNo) {
+        DatanaruLibSrchPage page = client.libSrchPage(pageNo, pageSize);
+        for (int retry = 1; retry <= EMPTY_PAGE_RETRIES && page.receivedCount() == 0; retry++) {
+            log.info("공공도서관 목록 {}쪽이 비어 다시 부름({}/{})", pageNo, retry, EMPTY_PAGE_RETRIES);
+            pause(emptyPageRetryInterval);
+            page = client.libSrchPage(pageNo, pageSize);
+        }
+        return page;
+    }
+
+    private static void pause(Duration duration) {
+        try {
+            Thread.sleep(duration);
+        } catch (InterruptedException e) {
+            // 앱이 내려가는 중(스케줄러의 shutdownNow) — 남은 쪽을 부르지 않고 끝낸다
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("공공도서관 목록 동기화가 종료로 중단됨", e);
+        }
     }
 
     private Result apply(Map<String, DatanaruLibSrchResult> byCode) {
@@ -229,7 +272,7 @@ public class PublicLibraryListSynchronizer {
         });
     }
 
-    // public_library 열 길이(V1). 넘치는 값 하나 때문에 트랜잭션 전체가 롤백돼 매주 실패하지 않게 잘라 넣는다.
+    // public_library 열 길이(V1). 넘치는 값 하나 때문에 트랜잭션 전체가 롤백돼 매번 실패하지 않게 잘라 넣는다.
     // 코드가 너무 길면 넣을 수 없어 새로 넣지 않는다(받은 목록에는 있으니 비활성 대상도 아니다)
     private static final int LIB_CODE_MAX = 20;
 

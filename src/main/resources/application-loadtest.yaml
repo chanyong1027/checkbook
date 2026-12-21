@@ -47,6 +47,7 @@ featured:
     cron: "-"
   loan:
     cron: "-"
+    retry-cron: "-"
 
 logging:
   level:

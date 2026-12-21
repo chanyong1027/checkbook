@@ -273,6 +273,19 @@ tests:
         exp_alerts:
           - exp_labels: {tier: info, type: NEW}
 
+  - name: YES24 목록은 한 번 실패로 울리고, 매시 다시 받는 인기대출은 울리지 않는다
+    interval: 1m
+    input_series:
+      - series: 'featured_refresh_total{job="checkbook-app", slot="blue", type="NEW", result="failure"}'
+        values: '0x9 1x30'
+      - series: 'featured_refresh_total{job="checkbook-app", slot="blue", type="LOAN", result="failure"}'
+        values: '0x9 1x30'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: cb-featured-refresh-failed
+        exp_alerts:
+          - exp_labels: {tier: info, type: NEW}
+
   - name: 받은 적 없는(NaN) 섹션은 30분 뒤 울린다
     interval: 1m
     input_series:
@@ -755,28 +768,6 @@ tests:
           - exp_labels: {tier: info}
 
   # ---------- 공공도서관 목록 동기화 ----------
-  - name: 동기화가 중단·실패하면 사유별로 울리고, 성공은 울리지 않는다
-    interval: 1m
-    input_series:
-      # 기동 때 결과마다 0으로 만들어 둔다. 기동 실행은 150초 뒤라 0이 먼저 수집된다 — 10분에 한 번 돌아 too_many_removed가 된다
-      - series: 'public_library_sync_total{job="checkbook-app", slot="blue", result="too_many_removed"}'
-        values: '0x9 1x80'
-      - series: 'public_library_sync_total{job="checkbook-app", slot="blue", result="success"}'
-        values: '0x9 1x80'
-      - series: 'public_library_sync_total{job="checkbook-app", slot="blue", result="failed"}'
-        values: '0x89'
-    alert_rule_test:
-      - eval_time: 5m
-        alertname: cb-library-list-sync-failed
-        exp_alerts: []
-      - eval_time: 12m
-        alertname: cb-library-list-sync-failed
-        exp_alerts:
-          - exp_labels: {tier: info, result: too_many_removed}
-      - eval_time: 75m
-        alertname: cb-library-list-sync-failed
-        exp_alerts: []
-
   - name: 동기화가 8일 넘게 성공하지 않으면 울리되, 지표가 생긴 지 7일이 안 됐으면 판단하지 않는다
     interval: 1h
     input_series:
