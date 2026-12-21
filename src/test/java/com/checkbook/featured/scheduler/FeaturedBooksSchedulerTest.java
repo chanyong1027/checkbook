@@ -7,7 +7,8 @@ import com.checkbook.featured.snapshot.domain.FeaturedSource;
 import com.checkbook.featured.snapshot.domain.SnapshotStatus;
 import com.checkbook.featured.snapshot.repository.FeaturedSectionSnapshotRepository;
 import org.junit.jupiter.api.Test;
-import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.scheduling.support.CronExpression;
 
 import java.time.Clock;
@@ -69,16 +70,26 @@ class FeaturedBooksSchedulerTest {
         verify(refresher, never()).refreshSection(FeaturedSectionType.LOAN);
     }
 
+    // 어노테이션의 기본값이 아니라 운영이 쓰는 application.yaml 값을 본다
     @Test
     void 다시_받기는_월요일_다섯_시부터_열두_시까지_매시다() throws Exception {
-        String placeholder = FeaturedBooksScheduler.class.getMethod("retryLoan").getAnnotation(Scheduled.class).cron();
-        CronExpression cron = CronExpression.parse(placeholder.substring(placeholder.indexOf(':') + 1, placeholder.length() - 1));
-
-        List<String> fired = Stream.iterate(cron.next(ZonedDateTime.parse("2026-12-21T04:00:00+09:00")), cron::next)
-                .limit(9).map(time -> time.toLocalDateTime().toString()).toList();
-
-        assertThat(fired).containsExactly("2026-12-21T05:00", "2026-12-21T06:00", "2026-12-21T07:00", "2026-12-21T08:00",
+        assertThat(firesAfterMonday0400("featured.loan.retry-cron", 9)).containsExactly(
+                "2026-12-21T05:00", "2026-12-21T06:00", "2026-12-21T07:00", "2026-12-21T08:00",
                 "2026-12-21T09:00", "2026-12-21T10:00", "2026-12-21T11:00", "2026-12-21T12:00", "2026-12-28T05:00");
+    }
+
+    @Test
+    void 도서관_목록은_매일_맞춘다() throws Exception {
+        assertThat(firesAfterMonday0400("public-library.list-sync.cron", 3)).containsExactly(
+                "2026-12-21T04:40", "2026-12-22T04:40", "2026-12-23T04:40");
+    }
+
+    private static List<String> firesAfterMonday0400(String property, int count) throws Exception {
+        String cron = (String) new YamlPropertySourceLoader()
+                .load("application.yaml", new ClassPathResource("application.yaml")).getFirst().getProperty(property);
+        CronExpression expression = CronExpression.parse(cron);
+        return Stream.iterate(expression.next(ZonedDateTime.parse("2026-12-21T04:00:00+09:00")), expression::next)
+                .limit(count).map(time -> time.toLocalDateTime().toString()).toList();
     }
 
     private void stubLoan(SnapshotStatus status, Instant lastFetchedAt) {
