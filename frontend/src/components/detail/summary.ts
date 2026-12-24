@@ -7,6 +7,8 @@ import type { Tone } from './parts'
 export interface SummaryValue {
   value: string
   tone: SummaryTone
+  /** 칸 아래 작은 글씨를 바꿀 때만 준다 */
+  note?: string
 }
 
 const PARTIAL = '일부 확인 못 함'
@@ -24,18 +26,37 @@ export function elibSiteStatus(result: ELibraryResult): { tone: Tone; label: str
   return { tone: 'off', label: '소장 없음' }
 }
 
-// 공공도서관 칸의 결론. found = 소장(대출가능·대출중) 기관, unknownCount = 확인 못 한 기관 수.
+/**
+ * 물어본 도서관이 모두 확인 못 함이면 무엇을 안내할지. 한 곳이라도 답했으면 null.
+ * 하루 한도는 잠시 뒤에 다시 해도 안 되므로 내일로 안내한다
+ */
+export function allUnknownAdvice(unknown: PublicLibraryBatchItem[], checkedCount: number): 'RETRY' | 'TOMORROW' | null {
+  if (checkedCount === 0 || unknown.length < checkedCount) return null
+  return unknown.some(item => item.reason === 'DAILY_LIMIT') ? 'TOMORROW' : 'RETRY'
+}
+
+/** 도서관 칸 안에 보이는 안내 */
+export const ALL_UNKNOWN_MESSAGE = {
+  RETRY: '도서관 정보를 받지 못했어요. 잠시 뒤 다시 시도해 주세요',
+  TOMORROW: '오늘은 도서관 조회가 많아 확인할 수 없어요. 내일 다시 시도해 주세요',
+} as const
+
+// 공공도서관 칸의 결론. found = 소장(대출가능·대출중) 기관, unknown = 확인 못 한 기관, checkedCount = 물어본 기관 수.
 // 결론은 소장 수로만 낸다 — 정보나루 소장은 홈페이지와 99% 맞지만 '대출가능'은 24%만 맞았다(11-03 실측, 117곳).
 // 확인 못 한 곳이 섞이면 '없음'을 단정하지 않는다
 export function summarizeLibraries(
   found: PublicLibraryBatchItem[],
-  unknownCount: number,
+  unknown: PublicLibraryBatchItem[],
+  checkedCount: number,
   emptyLabel: string,
 ): SummaryValue {
+  const advice = allUnknownAdvice(unknown, checkedCount)
+  if (advice === 'TOMORROW') return { value: '오늘 조회 마감', tone: 'neutral', note: '내일 다시 시도해 주세요' }
+  if (advice === 'RETRY') return { value: '확인 못 함', tone: 'warn', note: '잠시 뒤 다시 시도해 주세요' }
   if (found.length > 0) {
-    return { value: unknownCount > 0 ? `${found.length}곳 소장 · ${PARTIAL}` : `${found.length}곳 소장`, tone: 'ok' }
+    return { value: unknown.length > 0 ? `${found.length}곳 소장 · ${PARTIAL}` : `${found.length}곳 소장`, tone: 'ok' }
   }
-  return { value: unknownCount > 0 ? `소장 없음 · ${PARTIAL}` : emptyLabel, tone: 'off' }
+  return { value: unknown.length > 0 ? `소장 없음 · ${PARTIAL}` : emptyLabel, tone: 'off' }
 }
 
 // 확인 못 한 곳 = 답이 없던 사이트 + 검색 전에 빠진 곳(로그인 필요·비활성 등, metadata.failures — results와 겹치지 않음)

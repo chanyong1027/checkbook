@@ -368,7 +368,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
   const loadingItem = { value: '확인 중', tone: 'loading' as const }
   const failedItem = { value: '불러오지 못함', tone: 'warn' as const }
 
-  function librarySummary(): Pick<SummaryItem, 'value' | 'tone'> {
+  function librarySummary(): LibrarySummary {
     if (libSection?.reason === 'NON_STANDARD_ISBN' || !isValidIsbn13(isbn13)) return { value: '확인 불가', tone: 'neutral' }
     return libraryCardSummary
   }
@@ -414,9 +414,10 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
     ? searchResult.newBook.productUrl : undefined
 
   const allSummary: SummaryItem[] = [
-    { href: '#library', label: '공공도서관', ...librarySummary(),
+    { href: '#library', label: '공공도서관',
       action: '도서관 목록 보기',
-      note: '대출 정보는 전날 자료라 다를 수 있어요' },
+      note: '대출 정보는 전날 자료라 다를 수 있어요',
+      ...librarySummary() }, // 모두 확인 못 했으면 note도 바뀐다
     { href: '#elibrary', label: '전자도서관', ...elibSummary(),
       // 책 정보가 없으면 전자도서관을 검색할 수 없다 — 고르기 대신 그 이유가 있는 칸으로 안내
       action: bookInfoNotice ? '전자도서관 안내 보기' : pendingELibraryIds ? '5곳 고르기' : hasSavedElibs ? '대출 목록 보기' : '전자도서관 고르기',
@@ -523,17 +524,29 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
     )
     const checked = sites.filter(r => ['ok', 'off'].includes(elibSiteStatus(r).tone)).length
     const available = sites.filter(r => elibSiteStatus(r).tone === 'ok').length
+    // 하루 한도·검색 전 제외는 다시 해도 같으니, 접속 실패·응답 없음이 있을 때만 다시 시도를 권한다
+    const canRetry = checked === 0 && sites.some(r => r.status === 'FAILED' || r.status === 'TIMEOUT')
     return (
       <>
         <p className="mb-3 text-meta text-ink-600">
           {checked === 0 ? (
-            '고른 전자도서관에서 답을 받지 못했어요'
+            canRetry ? '고른 전자도서관에서 답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요' : '고른 전자도서관에서 답을 받지 못했어요'
           ) : (
             <>
               {sites.length}곳 중 <span className="font-bold text-ink-900">{available}곳 대출가능</span>
             </>
           )}
         </p>
+        {canRetry && (
+          <button
+            type="button"
+            onClick={() => runElibSearch(savedElibIds, displayBook.title, displayBook.author)}
+            className="mb-3 w-full min-h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-primary text-white text-meta font-bold hover:bg-primary-dark transition cursor-pointer"
+          >
+            <RefreshIcon size={14} strokeWidth={2} />
+            다시 시도
+          </button>
+        )}
         <ul role="list" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-1">
           {sites.map(site => {
             const status = elibSiteStatus(site)
