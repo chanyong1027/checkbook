@@ -119,14 +119,14 @@ export function PublicLibraryPicker({
         {reference ? (
           <div className="flex items-center justify-between gap-2">
             <span>
-              주변 도서관 기준: <strong className="text-ink-900">{reference.name}</strong>
+              <strong className="text-ink-900">{reference.name}</strong> 주변에서 찾아요
             </span>
             <button type="button" onClick={() => onReferenceChange(null)} className="min-h-10 px-2 -mr-2 font-semibold text-primary hover:underline cursor-pointer shrink-0">
               해제
             </button>
           </div>
         ) : (
-          <span>위치를 쓰지 않을 때는 도서관 하나를 기준으로 주변을 찾을 수 있어요(검색 결과에서 &lsquo;기준&rsquo;)</span>
+          <span>위치를 켜지 않아도 도서관 한 곳을 골라 그 주변을 찾을 수 있어요. 검색한 뒤 &lsquo;기준으로 선택&rsquo;을 누르세요</span>
         )}
       </div>
 
@@ -157,18 +157,18 @@ export function PublicLibraryPicker({
             return (
               <div key={item.libCode} className="flex items-center gap-2 px-3 py-2 rounded-xl hover:bg-ink-50">
                 <div className="flex-1 min-w-0">
-                  <p className="text-body text-ink-900 truncate">{item.name}</p>
+                  <p className="text-body text-ink-900 break-keep">{item.name}</p>
                   {item.address && <p className="text-label text-ink-500 truncate">{item.address}</p>}
                 </div>
                 <button
                   type="button"
                   onClick={() => toggleReference(item)}
                   aria-pressed={isReference}
-                  aria-label={`${item.name} 주변 도서관 기준으로 정하기`}
+                  aria-label={`${item.name} ${isReference ? '기준으로 선택됨' : '기준으로 선택'}`}
                   className={`min-h-10 px-3 rounded-lg text-label font-semibold border transition cursor-pointer shrink-0
                     ${isReference ? 'bg-ink-900 text-white border-ink-900' : 'border-ink-200 text-ink-700 hover:border-ink-400'}`}
                 >
-                  기준
+                  {isReference ? '선택됨' : '기준으로 선택'}
                 </button>
                 <button
                   type="button"

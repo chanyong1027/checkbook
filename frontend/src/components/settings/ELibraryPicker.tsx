@@ -25,7 +25,7 @@ export function ELibraryPicker({
   useEffect(() => {
     getELibraries()
       .then(setLibraries)
-      .catch(e => setError(toUserMessage(e, '전자도서관 목록을 불러오지 못했습니다.')))
+      .catch(e => setError(toUserMessage(e, '전자도서관 목록을 불러오지 못했어요')))
       .finally(() => setLoading(false))
   }, [])
 
@@ -87,7 +87,7 @@ export function ELibraryPicker({
 
       {overLimit && (
         <p role="alert" className="text-label text-status-danger mb-2">
-          전자도서관은 이제 {MAX_ELIBRARIES}곳까지 고를 수 있어요. {selectedIds.length - MAX_ELIBRARIES}곳을 빼 주세요
+          전자도서관은 {MAX_ELIBRARIES}곳까지 고를 수 있어요. {selectedIds.length - MAX_ELIBRARIES}곳을 빼 주세요
         </p>
       )}
 
@@ -95,8 +95,8 @@ export function ELibraryPicker({
         <SearchIcon size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-ink-500" />
         <input
           type="text"
-          placeholder="이름, 지역으로 필터"
-          aria-label="전자도서관 이름·지역 필터"
+          placeholder="도서관 이름이나 지역(예: 용산)"
+          aria-label="전자도서관 이름·지역 검색"
           value={keyword}
           onChange={e => setKeyword(e.target.value)}
           className="w-full pl-9 pr-4 py-2.5 rounded-xl border border-ink-200 bg-white text-body

@@ -25,7 +25,7 @@ import {
 } from './shared/icons'
 import { BookPanel, type SummaryItem } from './detail/BookPanel'
 import { DetailSection, ExternalButton, GroupHeading, SectionNotice, SectionSkeleton, StatusChip } from './detail/parts'
-import { elibSiteStatus, summarizeELibraries } from './detail/summary'
+import { CARD_DAILY_LIMIT, CARD_FAILED, elibNoAnswer, elibNotices, elibSiteStatus, summarizeELibraries, type SummaryValue } from './detail/summary'
 import { isSafeUrl } from '../utils/url'
 import { isValidIsbn13 } from '../utils/isbn'
 import { sendActivity } from '../utils/beacon.ts'
@@ -40,7 +40,7 @@ interface Props {
 
 // --- Status helpers ---
 
-// 대출가능 → 대출중·소장 없음 → 확인 못 함 순
+// 대출가능 → 대출중·소장 없음 → 조회 실패 순
 function elibRank(result: ELibraryResult): number {
   const tone = elibSiteStatus(result).tone
   return tone === 'ok' ? 0 : tone === 'off' ? 1 : 2
@@ -55,13 +55,13 @@ const COLD_FETCH_TIMEOUT_MS = 3000
  */
 function newBookNoticeText(status: SearchSectionStatus, reason?: string | null): string | null {
   switch (reason) {
-    case 'NON_STANDARD_ISBN': return '표준 ISBN이 없는 상품이라 새책 가격을 확인할 수 없어요'
+    case 'NON_STANDARD_ISBN': return '정식 ISBN이 없는 책이라 가격을 찾을 수 없어요'
     case 'NOT_FOUND': return 'YES24에 판매 정보가 없어요'
     case 'PRICE_UNAVAILABLE': return 'YES24에 가격 정보가 없어요'
-    case 'RATE_LIMITED': return '요청이 많아 가격을 확인하지 못했어요. 잠시 후 다시 시도해주세요'
-    case 'DAILY_LIMIT': return '오늘은 가격 확인이 어려워요. 내일 다시 시도해주세요'
+    case 'RATE_LIMITED': return '지금 이용이 많아 가격을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요'
+    case 'DAILY_LIMIT': return '오늘 이용이 많아 가격을 불러올 수 없어요. 내일 다시 시도해 주세요'
   }
-  return status === 'FAILED' ? '가격 정보를 가져올 수 없습니다' : null
+  return status === 'FAILED' ? '가격을 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요' : null
 }
 
 function formatLabel(format: MillieAvailability['format']): string {
@@ -82,10 +82,10 @@ function formatLabel(format: MillieAvailability['format']): string {
 function bookInfoNoticeText(yes24?: string): string {
   switch (yes24) {
     case 'NOT_FOUND': return 'YES24에 등록되지 않은 책이에요'
-    case 'SKIPPED': return '표준 ISBN이 없는 상품이라 책 정보를 확인할 수 없어요'
-    case 'RATE_LIMITED':
-    case 'DAILY_LIMIT': return '요청이 많아 책 정보를 잠시 불러오지 못했어요'
-    default: return '책 정보를 잠시 불러오지 못했어요'
+    case 'SKIPPED': return '정식 ISBN이 없는 책이라 책 정보를 불러올 수 없어요'
+    case 'RATE_LIMITED': return '지금 이용이 많아 책 정보를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요'
+    case 'DAILY_LIMIT': return '오늘 이용이 많아 책 정보를 불러올 수 없어요. 내일 다시 시도해 주세요'
+    default: return '책 정보를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요'
   }
 }
 
@@ -186,7 +186,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
       })
       .catch(err => {
         if (err.name !== 'AbortError' && searchAbort.current === controller) {
-          setSearchError(toUserMessage(err, '통합 검색 중 오류가 발생했습니다.'))
+          setSearchError(toUserMessage(err, '책 정보를 불러오지 못했어요. 다시 시도해 주세요'))
         }
       })
       .finally(() => {
@@ -212,7 +212,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
       })
       .catch(err => {
         if (err.name !== 'AbortError' && elibAbort.current === controller) {
-          setElibError(toUserMessage(err, '전자도서관 검색 중 오류가 발생했습니다.'))
+          setElibError(toUserMessage(err, '전자도서관을 조회하지 못했어요. 다시 시도해 주세요'))
         }
       })
       .finally(() => {
@@ -311,7 +311,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
   function handleGetLocation(options?: { silent?: boolean }) {
     const silent = options?.silent === true
     if (!navigator.geolocation) {
-      if (!silent) setLocError('이 환경에서는 위치 검색을 지원하지 않습니다')
+      if (!silent) setLocError('이 브라우저에서는 위치를 쓸 수 없어요')
       return
     }
     setLocLoading(true)
@@ -329,10 +329,10 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
         setLocLoading(false)
         if (silent) return
         const msg =
-          err.code === 1 ? '위치 권한이 거부되었습니다. 브라우저 설정에서 허용해주세요.' :
-          err.code === 2 ? '위치 정보를 사용할 수 없습니다. 기기의 위치 서비스가 켜져 있는지 확인해주세요.' :
-          err.code === 3 ? '위치 요청 시간이 초과되었습니다. 다시 시도해주세요.' :
-          '위치 정보를 가져올 수 없습니다'
+          err.code === 1 ? '위치 권한이 꺼져 있어요. 브라우저 설정에서 켜 주세요' :
+          err.code === 2 ? '위치를 찾지 못했어요. 기기의 위치 서비스가 켜져 있는지 확인해 주세요' :
+          err.code === 3 ? '위치를 찾는 데 너무 오래 걸려요. 다시 시도해 주세요' :
+          '위치를 찾지 못했어요. 다시 시도해 주세요'
         setLocError(msg)
       },
     )
@@ -366,43 +366,46 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
 
   // --- 한눈 요약(각 칸의 결과로 화면에서 계산) ---
   const loadingItem = { value: '확인 중', tone: 'loading' as const }
-  const failedItem = { value: '불러오지 못함', tone: 'warn' as const }
+  const noBookInfoItem: SummaryValue = { ...CARD_FAILED, note: '책 정보를 불러오지 못했어요' }
+  // 요청 자체가 실패했으면 그 오류 문구를 이유로 보인다(하루 한도면 '내일'이라고 말한다)
+  const requestFailed = (reason: string | null): SummaryValue => (reason ? { ...CARD_FAILED, note: reason } : CARD_FAILED)
 
   function librarySummary(): LibrarySummary {
-    if (libSection?.reason === 'NON_STANDARD_ISBN' || !isValidIsbn13(isbn13)) return { value: '확인 불가', tone: 'neutral' }
+    if (libSection?.reason === 'NON_STANDARD_ISBN' || !isValidIsbn13(isbn13)) {
+      return { value: '정식 ISBN 없음', tone: 'neutral', note: 'ISBN으로 찾는 곳이라 조회할 수 없어요' }
+    }
     return libraryCardSummary
   }
 
-  function elibSummary(): Pick<SummaryItem, 'value' | 'tone'> {
-    if (!displayBook) return bookInfoNotice ? { value: '확인 불가', tone: 'neutral' } : loadingItem
+  function elibSummary(): SummaryValue {
+    if (!displayBook) return bookInfoNotice ? noBookInfoItem : loadingItem
     if (pendingELibraryIds) return { value: '다시 고르기', tone: 'neutral' }
-    if (!hasSavedElibs) return { value: '설정 필요', tone: 'neutral' }
-    if (elibError) return failedItem
+    if (!hasSavedElibs) return { value: '도서관을 골라 주세요', tone: 'neutral' }
+    if (elibError) return requestFailed(elibError)
     if (elibLoading || !elibResult) return loadingItem
     return summarizeELibraries(elibResult)
   }
 
-  function subscriptionSummary(): Pick<SummaryItem, 'value' | 'tone'> {
+  function subscriptionSummary(): SummaryValue {
     if (searchLoading) return loadingItem
-    if (searchError || !searchResult) return failedItem
-    if (subSection?.status === 'FAILED') return failedItem
+    if (searchError || !searchResult) return requestFailed(searchError)
     if (subSection?.status !== 'SUCCESS') {
-      return subSection?.reason === 'DAILY_LIMIT'
-        ? { value: '오늘 조회 마감', tone: 'neutral' }
-        : { value: '확인 불가', tone: 'neutral' }
+      return subSection?.reason === 'DAILY_LIMIT' ? CARD_DAILY_LIMIT
+        : subSection?.reason === 'NO_METADATA' ? noBookInfoItem
+        : CARD_FAILED
     }
     const millie = searchResult.subscription.millie
     return millie.available ? { value: formatLabel(millie.format), tone: 'ok' } : { value: '없음', tone: 'off' }
   }
 
-  function newBookSummary(): Pick<SummaryItem, 'value' | 'tone'> {
+  function newBookSummary(): SummaryValue {
     if (searchLoading) return loadingItem
-    if (searchError || !searchResult) return failedItem
+    if (searchError || !searchResult) return requestFailed(searchError)
     if (!newBookNotice && searchResult.newBook) {
       return { value: `${searchResult.newBook.price.toLocaleString()}원`, tone: 'neutral' }
     }
-    if (newBookSection?.reason === 'DAILY_LIMIT') return { value: '오늘 조회 마감', tone: 'neutral' }
-    if (newBookSection?.reason === 'RATE_LIMITED' || newBookSection?.status === 'FAILED') return { value: '확인 못 함', tone: 'warn' }
+    if (newBookSection?.reason === 'DAILY_LIMIT') return CARD_DAILY_LIMIT
+    if (newBookSection?.reason === 'RATE_LIMITED' || newBookSection?.status === 'FAILED') return CARD_FAILED
     return { value: '가격 정보 없음', tone: 'neutral' }
   }
 
@@ -416,20 +419,23 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
   const allSummary: SummaryItem[] = [
     { href: '#library', label: '공공도서관',
       action: '도서관 목록 보기',
-      note: '대출 정보는 전날 자료라 다를 수 있어요',
-      ...librarySummary() }, // 모두 확인 못 했으면 note도 바뀐다
-    { href: '#elibrary', label: '전자도서관', ...elibSummary(),
+      note: '대출 정보는 어제 기준이라 다를 수 있어요',
+      ...librarySummary() }, // 결과에 따라 note도 바뀐다
+    { href: '#elibrary', label: '전자도서관',
       // 책 정보가 없으면 전자도서관을 검색할 수 없다 — 고르기 대신 그 이유가 있는 칸으로 안내
-      action: bookInfoNotice ? '전자도서관 안내 보기' : pendingELibraryIds ? '5곳 고르기' : hasSavedElibs ? '대출 목록 보기' : '전자도서관 고르기',
-      note: pendingELibraryIds ? '이제 5곳까지 — 예전 선택에서 남길 곳을 골라 주세요'
-        : hasSavedElibs ? `내가 고른 ${savedElibIds.length}곳에서 확인` : '이용 중인 도서관을 선택하세요' },
-    { href: '#subscription', label: '밀리의서재', ...subscriptionSummary(),
+      action: bookInfoNotice ? '전자도서관 안내 보기' : pendingELibraryIds ? '남길 곳 고르기' : hasSavedElibs ? '대출 목록 보기' : '전자도서관 고르기',
+      note: pendingELibraryIds ? '5곳까지만 고를 수 있어요. 남길 곳을 골라 주세요'
+        : hasSavedElibs ? `내가 고른 ${savedElibIds.length}곳에서 확인` : '5곳까지 고를 수 있어요',
+      ...elibSummary() },
+    { href: '#subscription', label: '밀리의서재',
       action: millieUrl ? '밀리에서 읽기' : '구독 정보 보기',
       note: '밀리의서재 구독 회원 이용',
+      ...subscriptionSummary(),
       externalUrl: millieUrl, out: 'millie' },
-    { href: '#buy', label: '새 책 · 중고', ...newBookSummary(),
+    { href: '#buy', label: '새 책 · 중고',
       action: yes24Url ? 'YES24에서 보기' : '구매 정보 보기',
-      note: '새 책 가격 · 중고는 별도 확인',
+      note: '새 책 가격이에요. 중고는 알라딘에서 볼 수 있어요',
+      ...newBookSummary(),
       externalUrl: yes24Url, out: 'yes24' },
   ]
   const summary = allSummary.filter(item => showsSection(isbn13, item.href.slice(1)))
@@ -453,7 +459,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
   function libraryBody() {
     if (libSection?.reason === 'NON_STANDARD_ISBN' || !isValidIsbn13(isbn13)) {
       // 서점 내부 코드 등 표준 ISBN이 아님(통합 검색을 기다리지 않게 화면에서도 먼저 본다) — 조회 자체가 무의미해 '미보유'로 보이지 않게 이유를 말한다 (F1)
-      return <SectionNotice>표준 ISBN이 없는 상품이라 도서관 소장 여부를 확인할 수 없어요</SectionNotice>
+      return <SectionNotice>정식 ISBN이 없는 책이라 도서관 소장 여부를 조회할 수 없어요</SectionNotice>
     }
     return (
       <LibrarySection
@@ -477,13 +483,13 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
       // 옛 선택이 5곳을 넘어 아직 옮기지 못함 — 몰래 자르지 않고 고르게 한다(그동안 자동 검색 안 함)
       return (
         <div>
-          <p className="text-body text-ink-700">전자도서관은 이제 5곳까지 고를 수 있어요. 예전에 고른 {pendingELibraryIds.length}곳 중 5곳을 남겨 주세요</p>
+          <p className="text-body text-ink-700">전자도서관은 5곳까지 고를 수 있어요. 고른 {pendingELibraryIds.length}곳 중 남길 곳을 골라 주세요</p>
           <button
             type="button"
             onClick={() => openSettings('elibrary')}
             className="mt-3 min-h-11 px-5 rounded-xl bg-primary text-white text-meta font-bold hover:bg-primary-dark transition cursor-pointer"
           >
-            5곳 고르기
+            남길 곳 고르기
           </button>
         </div>
       )
@@ -524,19 +530,18 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
     )
     const checked = sites.filter(r => ['ok', 'off'].includes(elibSiteStatus(r).tone)).length
     const available = sites.filter(r => elibSiteStatus(r).tone === 'ok').length
-    // 하루 한도·검색 전 제외는 다시 해도 같으니, 접속 실패·응답 없음이 있을 때만 다시 시도를 권한다
-    const canRetry = checked === 0 && sites.some(r => r.status === 'FAILED' || r.status === 'TIMEOUT')
+    // 하루 한도·검색 전 제외는 다시 해도 같으니, 다시 해서 될 수 있는 실패가 있을 때만 다시 시도를 권한다
+    const canRetry = elibNoAnswer(elibResult) === 'RETRY'
     return (
       <>
-        <p className="mb-3 text-meta text-ink-600">
-          {checked === 0 ? (
-            canRetry ? '고른 전자도서관에서 답을 받지 못했어요. 잠시 뒤 다시 시도해 주세요' : '고른 전자도서관에서 답을 받지 못했어요'
-          ) : (
-            <>
+        <div className="mb-3 space-y-1 text-meta text-ink-600">
+          {checked > 0 && (
+            <p>
               {sites.length}곳 중 <span className="font-bold text-ink-900">{available}곳 대출가능</span>
-            </>
+            </p>
           )}
-        </p>
+          {elibNotices(elibResult).map(line => <p key={line}>{line}</p>)}
+        </div>
         {canRetry && (
           <button
             type="button"
@@ -595,10 +600,10 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
         </ul>
         {elibResult.metadata.failures.length > 0 && (
           <div className="mt-3 rounded-xl border border-dashed border-ink-300 px-4 py-3">
-            <p className="text-meta font-semibold text-ink-700 mb-1">접속하지 못한 곳</p>
+            <p className="text-meta font-semibold text-ink-700 mb-1">조회하지 않은 곳</p>
             {elibResult.metadata.failures.map((f, i) => (
               <p key={i} className="text-label text-ink-600">
-                {f.libraryName ?? `#${f.libraryId}`} — {f.reason}
+                {f.libraryName ?? `#${f.libraryId}`} · {f.reason}
               </p>
             ))}
           </div>
@@ -613,12 +618,12 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
       return <SectionNotice>책 정보를 확인하지 못해 구독 여부를 확인할 수 없어요</SectionNotice>
     }
     if (subSection?.status === 'SKIPPED' && subSection.reason === 'DAILY_LIMIT') {
-      return <SectionNotice>오늘은 조회가 많아 밀리의서재 구독 여부를 확인할 수 없어요. 내일 다시 시도해주세요</SectionNotice>
+      return <SectionNotice>오늘 이용이 많아 밀리의서재 정보를 불러올 수 없어요. 내일 다시 시도해 주세요</SectionNotice>
     }
     if (subSection?.status === 'FAILED') {
-      return <SectionNotice>밀리의서재 구독 정보를 불러오지 못했어요. 잠시 후 다시 시도해주세요</SectionNotice>
+      return <SectionNotice>밀리의서재 정보를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요</SectionNotice>
     }
-    if (subSection?.status !== 'SUCCESS') return <SectionNotice>밀리의서재 구독 여부를 확인할 수 없어요</SectionNotice>
+    if (subSection?.status !== 'SUCCESS') return <SectionNotice>밀리의서재 정보를 불러오지 못했어요</SectionNotice>
 
     const millie = result.subscription.millie
     if (!millie.available) return <SectionNotice>밀리의서재에는 없어요</SectionNotice>
@@ -765,7 +770,7 @@ export function BookDetailPage({ isbn13, initialBook, onReset }: Props) {
             aside={
               <span className="inline-flex items-center gap-1 text-label text-ink-600">
                 <ClockIcon size={14} />
-                전날 자료 기준
+                어제 기준
               </span>
             }
           >

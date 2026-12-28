@@ -37,7 +37,7 @@ test('toApiError falls back to generic message for non-JSON body', async () => {
 
   assert.equal(error.status, 502)
   assert.equal(error.code, undefined)
-  assert.equal(error.message, '요청 처리 중 오류가 발생했습니다.')
+  assert.equal(error.message, '문제가 생겼어요. 잠시 뒤 다시 시도해 주세요')
 })
 
 test('toUserMessage returns API message for ApiError', () => {
@@ -49,7 +49,7 @@ test('toUserMessage returns API message for ApiError', () => {
 test('toUserMessage maps fetch failures to network message', () => {
   const message = toUserMessage(new Error('Failed to fetch'), '검색 실패')
 
-  assert.equal(message, '네트워크 연결을 확인해주세요.')
+  assert.equal(message, '인터넷 연결을 확인해 주세요')
 })
 
 test('toUserMessage falls back for unknown errors', () => {

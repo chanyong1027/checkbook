@@ -260,7 +260,7 @@ export function BookSearchStep({ onSelect }: Props) {
       saveHistory(q.trim())
       setHistory(getHistory())
     } catch (err) {
-      if (searchRequestRef.current === requestId) setError(toUserMessage(err, '도서 검색 중 오류가 발생했습니다.'))
+      if (searchRequestRef.current === requestId) setError(toUserMessage(err, '책을 검색하지 못했어요. 잠시 뒤 다시 시도해 주세요'))
     } finally {
       if (searchRequestRef.current === requestId) setLoading(false)
     }
@@ -281,7 +281,7 @@ export function BookSearchStep({ onSelect }: Props) {
       setIsEnd(res.pagination.isEnd)
       setPage(prev => prev + 1)
     } catch (err) {
-      if (searchRequestRef.current === requestId) setLoadMoreError(toUserMessage(err, '책을 더 불러오지 못했어요. 다시 시도해주세요.'))
+      if (searchRequestRef.current === requestId) setLoadMoreError(toUserMessage(err, '책을 더 불러오지 못했어요. 다시 시도해 주세요'))
     } finally {
       if (searchRequestRef.current === requestId) setLoadingMore(false)
     }

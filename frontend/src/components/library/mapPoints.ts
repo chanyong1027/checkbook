@@ -35,6 +35,6 @@ export function toMapPoints(items: PublicLibraryBatchItem[]): MapPoint[] {
       lng: item.longitude,
       label: String(index + 1),
       tone: item.state === 'AVAILABLE' || item.state === 'ON_LOAN' ? 'ok' : item.state === 'UNKNOWN' ? 'unknown' : 'off',
-      stateLabel: STATE_LABEL[item.state] ?? '확인 못 함',
+      stateLabel: STATE_LABEL[item.state] ?? '조회 실패',
     }))
 }

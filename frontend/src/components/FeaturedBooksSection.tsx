@@ -59,7 +59,7 @@ export function FeaturedBooksSection({ onSelect }: Props) {
       })
       .catch(err => {
         if (controller.signal.aborted) return
-        setError(toUserMessage(err, '추천 도서를 불러오지 못했습니다.'))
+        setError(toUserMessage(err, '추천 책을 불러오지 못했어요'))
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false)
@@ -110,7 +110,7 @@ export function FeaturedBooksSection({ onSelect }: Props) {
       )}
 
       {!error && !loading && items.length === 0 && (
-        <p className="text-meta text-ink-600 py-10 text-center">잠시 후 다시 시도해주세요</p>
+        <p className="text-meta text-ink-600 py-10 text-center">잠시 뒤 다시 시도해 주세요</p>
       )}
 
       {!error && !loading && items.length > 0 && (
