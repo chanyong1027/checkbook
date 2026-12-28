@@ -306,10 +306,15 @@ sudo python3 /opt/checkbook/app/deploy/report/first_week_report.py --zero-querie
 앱 칸을 먼저 멈춘다(연결이 남아 있으면 `--clean`이 잠금을 기다리거나 일부만 복원된다). 서비스가 잠깐 멈춘다.
 ```
 sudo docker compose --project-directory /opt/checkbook/current/deploy --env-file /opt/checkbook/.env stop app-blue app-green
-sudo docker compose --project-directory /opt/checkbook/current/deploy --env-file /opt/checkbook/.env exec -T postgres \
-  sh -c 'pg_restore -U "$POSTGRES_USER" -d checkbook --clean --if-exists --single-transaction' < /var/backups/checkbook/checkbook-<시각>.dump
+sudo cat /var/backups/checkbook/checkbook-<시각>.dump | \
+  sudo docker compose --project-directory /opt/checkbook/current/deploy --env-file /opt/checkbook/.env exec -T postgres \
+  sh -c 'pg_restore -U "$POSTGRES_USER" -d checkbook --clean --if-exists --single-transaction'
 ```
+덤프는 root만 읽을 수 있어 `sudo cat`으로 넘긴다(`< 파일`은 `sudo`가 아니라 `ubuntu` 셸이 열어서 막힌다).
+
 그다음 서비스 중이던 칸의 digest로 래퍼 `rollback`을 한다(`sudo /usr/local/sbin/checkbook-deploy backend rollback <장부의 DIGEST>`).
+
+마지막 복구 연습: 2026-12-28, 서버의 임시 DB에 복원 0.19초(앱 멈춤·`rollback` 시간은 빠짐).
 
 ## Cloudflare 대역 갱신
 대역은 https://www.cloudflare.com/ips-v4 , https://www.cloudflare.com/ips-v6 에 있다. 바뀌면 `nginx/cloudflare-realip.conf`와 OCI 보안 목록(80·443 수신)을 같이 고친다.
