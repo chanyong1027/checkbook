@@ -80,7 +80,7 @@ export function MyLibrarySettingsSheet({
           />
         </section>
 
-        <p className="text-caption text-ink-600 mb-3">이 브라우저에만 저장돼요. 다른 기기와는 동기화되지 않아요.</p>
+        <p className="text-caption text-ink-600 mb-3">이 브라우저에만 저장돼요. 다른 기기에서는 보이지 않아요</p>
 
         {eLibraryOverLimit && (
           <p className="text-label text-status-danger mb-2">전자도서관을 {MAX_ELIBRARIES}곳 이하로 줄여야 저장할 수 있어요</p>
@@ -108,8 +108,8 @@ export function MyLibrarySettingsSheet({
 
       <ConfirmDialog
         open={confirmOpen}
-        title="변경사항을 버리시겠어요?"
-        message="저장하지 않으면 고른 도서관 변경 내용이 사라집니다."
+        title="저장하지 않고 닫을까요?"
+        message="바꾼 내용이 사라져요"
         confirmLabel="버리고 닫기"
         cancelLabel="계속 편집"
         destructive

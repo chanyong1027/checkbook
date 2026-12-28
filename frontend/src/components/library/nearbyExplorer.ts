@@ -140,8 +140,11 @@ export function mergeRetry(state: ExplorerState, res: PublicLibraryBatchResponse
   return { ...state, found, unknown }
 }
 
-/** 탐색이 왜 멈췄는지 사용자에게 보일 한 줄. 목표 달성·사용자 중지는 따로 말하지 않는다 */
-export function stopMessage(stop: ExploreStop | null): string | null {
+/**
+ * 탐색이 왜 멈췄는지 사용자에게 보일 한 줄. 할 일이 달라지지 않는 이유(지연·혼잡)는 말하지 않는다 —
+ * 몇 곳을 봤는지와 다시 조회·더 찾기 버튼이 이미 있다. 한 곳도 못 봤을 때만 화면이 비지 않게 알린다
+ */
+export function stopMessage(stop: ExploreStop | null, checkedCount: number): string | null {
   switch (stop) {
     case null:
     case 'GOAL':
@@ -150,8 +153,7 @@ export function stopMessage(stop: ExploreStop | null): string | null {
     case 'EXHAUSTED': return `${NEARBY_RADIUS_KM}km 안 도서관을 모두 확인했어요`
     case 'ROUND_LIMIT': return null
     case 'DAILY_LIMIT': return '오늘은 도서관 조회가 많아 더 찾을 수 없어요. 내일 다시 시도해 주세요'
-    case 'CIRCUIT_OPEN': return '도서관 정보 제공처가 응답하지 않아 잠시 멈췄어요. 조금 뒤 더 찾아 주세요'
     case 'ERROR': return '도서관을 더 찾지 못했어요. 잠시 뒤 다시 시도해 주세요'
-    default: return '응답이 늦어 여기까지 찾았어요'
+    default: return checkedCount > 0 ? null : '도서관 정보를 불러오지 못했어요. 잠시 뒤 다시 시도해 주세요'
   }
 }

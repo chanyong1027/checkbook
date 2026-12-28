@@ -4,7 +4,7 @@ import { usePreferences } from '../../preferences/PreferencesContext'
 import { formatDistance } from '../../utils/distance'
 import { StatusChip, type Tone } from '../detail/parts'
 import { siteLinkOf } from './siteLink'
-import { ALL_UNKNOWN_MESSAGE, allUnknownAdvice, summarizeLibraries, type SummaryValue } from '../detail/summary'
+import { ALL_UNKNOWN_MESSAGE, CARD_FAILED, allUnknownAdvice, hasDailyLimit, retryLabel, summarizeLibraries, type SummaryValue } from '../detail/summary'
 import { ExternalIcon, MapPinIcon, NavigateIcon, RefreshIcon, SpinnerIcon } from '../shared/icons'
 import { NEARBY_RADIUS_KM, stopMessage } from './nearbyExplorer.ts'
 import { useNearbyExplorer, useSavedLibraries, type LibraryOrigin } from './useLibraryLookups'
@@ -18,21 +18,14 @@ type Mode = LibraryMode
 type OriginChoice = 'gps' | 'reference'
 export type LibrarySummary = SummaryValue
 
-const REASON_LABEL: Record<string, string> = {
-  TIMEOUT: '응답 늦음',
-  CIRCUIT_OPEN: '제공처 장애',
-  DAILY_LIMIT: '오늘 조회 마감',
-  POOL_BUSY: '서버 혼잡',
-  INVALID_RESPONSE: '응답 오류',
-}
-
 function status(item: PublicLibraryBatchItem): { tone: Tone; label: string } {
   switch (item.state) {
     // 칩은 소장 여부만 말한다. 정보나루 '대출가능'은 실측 24%만 맞아 칩 아래 작은 글씨로 내린다(loanNote)
     case 'AVAILABLE':
     case 'ON_LOAN': return { tone: 'ok', label: '소장' }
     case 'NOT_HELD': return { tone: 'off', label: '미소장' }
-    default: return { tone: 'unknown', label: REASON_LABEL[item.reason ?? ''] ?? '확인 못 함' }
+    // 실패 이유는 나누지 않는다(할 일이 같다). 하루 한도만 내일 다시 와야 해서 따로 말한다
+    default: return { tone: 'unknown', label: item.reason === 'DAILY_LIMIT' ? '하루 한도 초과' : '조회 실패' }
   }
 }
 
@@ -77,7 +70,7 @@ function LibraryLinks({ item }: { item: PublicLibraryBatchItem }) {
         className={link}
       >
         <MapPinIcon size={14} />
-        장소 정보
+        카카오맵
       </a>
       <a
         href={`https://map.kakao.com/link/to/${encodeURIComponent(item.name)},${item.latitude},${item.longitude}`}
@@ -180,37 +173,20 @@ function LibraryRows({
 function UnknownList({
   items,
   distanceFrom,
-  retrying,
-  disabled,
-  onRetry,
 }: {
   items: PublicLibraryBatchItem[]
   distanceFrom: string | null
-  retrying: boolean
-  /** 탐색 중에는 끈다 — 탐색 결과가 다시 확인 결과를 덮어쓰지 않게 */
-  disabled: boolean
-  /** 없으면 버튼을 감춘다(모두 실패해 바깥에 '다시 시도'가 있을 때) */
-  onRetry?: () => void
 }) {
   if (items.length === 0) return null
   return (
     <details className="mt-3 rounded-xl border border-dashed border-ink-300 px-4 py-2">
       <summary className="min-h-10 flex items-center justify-between gap-3 cursor-pointer text-meta text-ink-700">
-        <span>확인 못 한 도서관 {items.length}곳</span>
+        <span>조회에 실패한 도서관 {items.length}곳</span>
       </summary>
-      <p className="text-label text-ink-600 mb-1">없다는 뜻이 아니라 이번에 소장 여부를 받지 못한 곳이에요</p>
+      <p className="text-label text-ink-600 mb-1">
+        책이 있을 수도 있어요. {hasDailyLimit(items) ? '내일 다시 시도해 주세요' : '다시 조회해 보세요'}
+      </p>
       <LibraryRows items={items} distanceFrom={distanceFrom} />
-      {onRetry && (
-        <button
-          type="button"
-          onClick={onRetry}
-          disabled={retrying || disabled}
-          className="mt-1 inline-flex items-center gap-1.5 min-h-10 px-2 -ml-2 text-meta font-semibold text-primary hover:text-primary-dark disabled:opacity-50 cursor-pointer"
-        >
-          {retrying ? <SpinnerIcon size={14} strokeWidth={2.2} /> : <RefreshIcon size={14} strokeWidth={2} />}
-          {items.length > 5 ? '가까운 5곳 다시 확인' : '다시 확인'}
-        </button>
-      )}
     </details>
   )
 }
@@ -392,18 +368,19 @@ export function LibrarySection({
   let summary: LibrarySummary
   if (mode === 'saved') {
     const items = savedLookup.items ?? []
-    summary = savedLookup.error ? { value: '불러오지 못함', tone: 'warn' }
+    summary = savedLookup.error ? { ...CARD_FAILED, note: savedLookup.error }
       : savedLookup.loading || !savedLookup.items ? { value: '확인 중', tone: 'loading' }
       : summarizeLibraries(items.filter(i => i.state === 'AVAILABLE' || i.state === 'ON_LOAN'),
           items.filter(i => i.state === 'UNKNOWN'), items.length, '내 도서관엔 없음')
   } else if (!origin) {
-    summary = { value: '위치 필요', tone: 'neutral' }
+    summary = { value: '위치를 켜 주세요', tone: 'neutral', note: '도서관을 골라서 찾을 수도 있어요', needsOrigin: true }
   } else if (nearby.state.seen.length === 0) {
     // 아직 하나도 확인하지 못했으면 '없음'으로 단정하지 않는다
-    summary = nearby.error ? { value: '불러오지 못함', tone: 'warn' }
+    summary = nearby.error ? { ...CARD_FAILED, note: nearby.error }
       : nearby.running || nearby.stop == null ? { value: '찾는 중', tone: 'loading' }
       : nearby.stop === 'EXHAUSTED' ? { value: `${NEARBY_RADIUS_KM}km 안 도서관 없음`, tone: 'off' }
-      : { value: '확인 전', tone: 'neutral' }
+      : nearby.stop === 'USER' ? { value: '찾기를 멈췄어요', tone: 'neutral' }
+      : CARD_FAILED
   } else if (nearby.running && nearby.state.found.length === 0) {
     summary = { value: '찾는 중', tone: 'loading' }
   } else {
@@ -412,7 +389,7 @@ export function LibrarySection({
   useEffect(() => {
     onSummaryChange(summary)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [summary.value, summary.tone, summary.note])
+  }, [summary.value, summary.tone, summary.note, summary.needsOrigin])
 
   return (
     <div>
@@ -440,7 +417,7 @@ export function LibrarySection({
         <SavedBody lookup={savedLookup} selection={selection} onEdit={() => openSettings('public')} />
       ) : !origin ? (
         <div>
-          <p className="text-body text-ink-700">위치를 허용하거나 기준 도서관을 고르면, 이 책을 가진 가까운 도서관을 찾아 드려요</p>
+          <p className="text-body text-ink-700">위치를 켜거나 도서관 한 곳을 고르면 그 주변에서 이 책을 찾아 드려요</p>
           <div className="mt-3 flex flex-wrap gap-2">
             <button
               type="button"
@@ -455,7 +432,7 @@ export function LibrarySection({
               onClick={() => openSettings('public')}
               className="min-h-11 px-5 rounded-xl border border-ink-200 bg-white text-meta font-semibold text-ink-900 hover:border-ink-400 transition cursor-pointer"
             >
-              기준 도서관 고르기
+              도서관 골라서 찾기
             </button>
           </div>
           <p className="mt-2 text-label text-ink-600">위치는 근처 도서관·매장을 찾는 데만 쓰고 저장하지 않아요.</p>
@@ -464,7 +441,7 @@ export function LibrarySection({
         <div>
           <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-meta text-ink-700">
             <span>
-              <strong className="text-ink-900">{originIsGps ? '내 위치' : reference?.name}</strong> 기준 {NEARBY_RADIUS_KM}km 안
+              <strong className="text-ink-900">{originIsGps ? '내 위치' : reference?.name}</strong>에서 {NEARBY_RADIUS_KM}km 안
             </span>
             {location && reference && (
               <button
@@ -472,7 +449,7 @@ export function LibrarySection({
                 onClick={() => setOriginChoice(originIsGps ? 'reference' : 'gps')}
                 className="min-h-10 px-2 -ml-2 font-semibold text-primary hover:underline cursor-pointer"
               >
-                {originIsGps ? `${reference.name} 기준으로` : '내 위치 기준으로'}
+                {originIsGps ? `${reference.name} 주변에서 찾기` : '내 주변에서 찾기'}
               </button>
             )}
           </div>
@@ -511,17 +488,22 @@ function SavedBody({
     )
   }
   const unknownItems = lookup.items.filter(i => i.state === 'UNKNOWN')
-  const unknown = unknownItems.length
   const advice = allUnknownAdvice(unknownItems, lookup.items.length)
+  const limited = hasDailyLimit(unknownItems)
+  const retry = retryLabel(unknownItems)
   return (
     <div>
-      {advice && <p role="status" className="mb-2 text-meta text-ink-700">{ALL_UNKNOWN_MESSAGE[advice]}</p>}
+      {(advice || limited) && (
+        <p role="status" className="mb-2 text-meta text-ink-700">
+          {advice ? ALL_UNKNOWN_MESSAGE[advice] : '오늘 이용이 많아 일부 도서관은 조회하지 못했어요. 내일 다시 시도해 주세요'}
+        </p>
+      )}
       <LibraryRows items={lookup.items} distanceFrom={null} selection={selection} numbered />
       <div className="mt-2 flex flex-wrap gap-x-4">
-        {unknown > 0 && (
+        {retry && (
           <button type="button" onClick={lookup.reload} className="inline-flex items-center gap-1.5 min-h-10 text-meta font-semibold text-primary cursor-pointer">
             <RefreshIcon size={14} strokeWidth={2} />
-            {advice ? '다시 시도' : '확인 못 한 곳 다시 확인'}
+            {advice ? '다시 시도' : retry}
           </button>
         )}
         <button type="button" onClick={onEdit} className="min-h-10 text-meta font-semibold text-ink-700 hover:underline cursor-pointer">
@@ -545,10 +527,14 @@ function NearbyBody({
   const checked = state.seen.length
   // 물어본 곳이 모두 실패하면 확인한 수·멈춘 이유 대신 어떻게 할지를 말한다
   const advice = running ? null : allUnknownAdvice(state.unknown, checked)
-  const message = error ?? (advice ? null : stopMessage(stop))
+  // 다시 조회하다 하루 한도에 닿으면 처음 멈춘 이유와 달라진다
+  const limited = hasDailyLimit(state.unknown)
+  const message = error ?? (advice ? null : stopMessage(limited && !running ? 'DAILY_LIMIT' : stop, checked))
   const canRetryAll = advice === 'RETRY'
-  // 다시 확인 중에 더 찾으면 세대가 바뀌어 다시 확인 결과가 버려진다 — 끝날 때까지 기다린다
-  const canMore = !running && !retrying && state.nextOffset != null && stop !== 'DAILY_LIMIT' && !fatal
+  // 탐색 중에는 감춘다 — 탐색 결과가 다시 조회한 결과를 덮어쓰지 않게
+  const retry = running ? null : canRetryAll ? '다시 시도' : retryLabel(state.unknown)
+  // 다시 조회 중에 더 찾으면 세대가 바뀌어 다시 조회한 결과가 버려진다 — 끝날 때까지 기다린다
+  const canMore = !running && !retrying && state.nextOffset != null && stop !== 'DAILY_LIMIT' && !limited && !fatal
   const statusRef = useRef<HTMLDivElement>(null)
 
   function stopSearching() {
@@ -557,9 +543,9 @@ function NearbyBody({
     statusRef.current?.focus()
   }
 
-  function retryAll() {
+  function retryUnknown() {
     void explorer.retryUnknown()
-    // 다시 확인하는 동안 버튼이 꺼지므로 포커스를 상태 문구로 옮긴다
+    // 다시 조회하는 동안 버튼이 꺼지므로 포커스를 상태 문구로 옮긴다
     statusRef.current?.focus()
   }
 
@@ -574,7 +560,7 @@ function NearbyBody({
             </span>
           ) : advice ? (
             // 오류 문구가 있으면 그쪽이 같은 안내를 한다
-            retrying ? '도서관을 다시 확인하고 있어요' : error ? null : ALL_UNKNOWN_MESSAGE[advice]
+            retrying ? '도서관을 다시 조회하고 있어요' : error ? null : ALL_UNKNOWN_MESSAGE[advice]
           ) : checked > 0 ? (
             <>가까운 {checked}곳 확인 · <span className="font-bold text-ink-900">소장 {state.found.length}곳</span></>
           ) : null}
@@ -588,24 +574,25 @@ function NearbyBody({
       {!running && !advice && checked > 0 && state.found.length === 0 && (
         <p className="text-body text-ink-600 py-1">
           {state.unknown.length > 0
-            ? `소장이 확인된 곳이 없어요 · ${state.unknown.length}곳 확인 못 함`
-            : `이번에 확인한 ${checked}곳에는 소장 도서관이 없어요`}
+            ? `아직 찾지 못했어요. ${state.unknown.length}곳은 ${limited ? '조회하지 못했어요' : '조회에 실패했어요'}`
+            : `가까운 ${checked}곳에는 이 책이 없어요`}
         </p>
       )}
 
-      <UnknownList items={state.unknown} distanceFrom={distanceFrom} retrying={retrying} disabled={running}
-        onRetry={canRetryAll ? undefined : explorer.retryUnknown} />
+      <UnknownList items={state.unknown} distanceFrom={distanceFrom} />
 
-      {canRetryAll && (
+      {retry && (
         // '더 찾기'는 다음 도서관으로 넘어가므로, 실패한 곳을 다시 묻는 버튼을 앞에 둔다
         <button
           type="button"
-          onClick={retryAll}
+          onClick={retryUnknown}
           disabled={retrying}
-          className="mt-3 w-full min-h-11 inline-flex items-center justify-center gap-1.5 rounded-xl bg-primary text-white text-meta font-bold hover:bg-primary-dark transition cursor-pointer disabled:opacity-50"
+          className={`mt-3 w-full min-h-11 inline-flex items-center justify-center gap-1.5 rounded-xl text-meta transition cursor-pointer disabled:opacity-50 ${canRetryAll
+            ? 'bg-primary text-white font-bold hover:bg-primary-dark'
+            : 'border border-accent bg-accent-soft text-accent-strong font-semibold hover:border-primary-dark'}`}
         >
           {retrying ? <SpinnerIcon size={14} strokeWidth={2.2} /> : <RefreshIcon size={14} strokeWidth={2} />}
-          {retrying ? '다시 확인 중' : '다시 시도'}
+          {retrying ? '다시 조회 중' : retry}
         </button>
       )}
 
@@ -623,7 +610,7 @@ function NearbyBody({
           onClick={explorer.more}
           className="mt-3 w-full min-h-11 rounded-xl border border-ink-200 bg-white text-meta font-semibold text-ink-900 hover:border-ink-400 transition cursor-pointer"
         >
-          소장 도서관 더 찾기
+          도서관 더 찾기
         </button>
       ) : null}
     </div>

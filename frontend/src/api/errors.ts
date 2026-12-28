@@ -1,5 +1,5 @@
-const DEFAULT_API_ERROR_MESSAGE = '요청 처리 중 오류가 발생했습니다.'
-const NETWORK_ERROR_MESSAGE = '네트워크 연결을 확인해주세요.'
+const DEFAULT_API_ERROR_MESSAGE = '문제가 생겼어요. 잠시 뒤 다시 시도해 주세요'
+const NETWORK_ERROR_MESSAGE = '인터넷 연결을 확인해 주세요'
 
 export class ApiError extends Error {
   readonly status: number

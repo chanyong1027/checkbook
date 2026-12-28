@@ -3,6 +3,7 @@ import { getNearbyLibraryBatch, getSavedLibraryBatch } from '../../api'
 import { ApiError } from '../../api/errors.ts'
 import type { PublicLibraryBatchItem } from '../../types'
 import { sendLibRound } from '../../utils/beacon.ts'
+import { RETRY_BATCH } from '../detail/summary.ts'
 import { RoundDeadlineError, runExploreRound } from './exploreLoop.ts'
 import { RoundRecorder, type RoundEnd, type RoundKind } from './exploreTiming.ts'
 import {
@@ -19,7 +20,7 @@ const LIMIT_ERROR_CODES = new Set(['DAILY_REQUEST_LIMIT_EXCEEDED', 'PROVIDER_DAI
 
 export function lookupErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof ApiError && err.code === 'NON_STANDARD_ISBN') {
-    return '표준 ISBN이 없는 상품이라 도서관 소장 여부를 확인할 수 없어요'
+    return '정식 ISBN이 없는 책이라 도서관 소장 여부를 조회할 수 없어요'
   }
   if (err instanceof ApiError && err.code != null && LIMIT_ERROR_CODES.has(err.code)) return err.message
   if (err instanceof ApiError && err.code === 'UNKNOWN_PUBLIC_LIBRARY') {
@@ -203,7 +204,7 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
   /** 확인 못 한 곳을 5곳까지 다시 확인한다. 진행 위치·거리는 지킨다 */
   const retrySeq = useRef(0)
   const retryUnknown = useCallback(async () => {
-    const codes = stateRef.current.unknown.slice(0, 5).map(u => u.libCode)
+    const codes = stateRef.current.unknown.slice(0, RETRY_BATCH).map(u => u.libCode)
     if (codes.length === 0) return
     const gen = generation.current
     const seq = ++retrySeq.current
@@ -215,7 +216,7 @@ export function useNearbyExplorer(isbn13: string, origin: LibraryOrigin | null, 
       setState(prev => mergeRetry(prev, res))
     } catch (err) {
       if (gen !== generation.current) return
-      setError(lookupErrorMessage(err, '다시 확인하지 못했어요. 잠시 뒤 다시 시도해 주세요'))
+      setError(lookupErrorMessage(err, '다시 조회하지 못했어요. 잠시 뒤 다시 시도해 주세요'))
     } finally {
       // 그사이 탐색이 새로 시작됐어도 버튼은 풀어 준다(결과만 버림). 더 나중 다시 확인이 진행 중이면 그쪽이 푼다
       if (seq === retrySeq.current) setRetrying(false)

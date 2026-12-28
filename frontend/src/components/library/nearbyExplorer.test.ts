@@ -8,6 +8,7 @@ import {
   applyBatch,
   hasTimeForNextBatch,
   mergeRetry,
+  stopMessage,
   type ExplorerState,
   type RoundState,
 } from './nearbyExplorer.ts'
@@ -117,6 +118,15 @@ test('배치가 전부 확인 못 함이면 멈춘다(실패를 미소장으로 
   assert.equal(stop, 'ALL_UNKNOWN')
   assert.equal(state.found.length, 0)
   assert.equal(state.unknown.length, 2)
+})
+
+test('늦어서 멈춘 것은 따로 말하지 않되, 한 곳도 못 봤으면 화면이 비지 않게 알린다', () => {
+  for (const stop of ['ALL_UNKNOWN', 'TIME', 'BATCH_DEADLINE', 'POOL_BUSY'] as const) {
+    assert.equal(stopMessage(stop, 20), null)
+    assert.match(stopMessage(stop, 0) ?? '', /불러오지 못했어요/)
+  }
+  assert.match(stopMessage('DAILY_LIMIT', 5) ?? '', /내일/)
+  assert.equal(stopMessage('USER', 0), '찾기를 멈췄어요')
 })
 
 test('일부만 확인 못 함이면 계속 찾는다', () => {
