@@ -12,6 +12,8 @@ export interface SummaryItem {
   tone: SummaryTone
   action: string
   note: string
+  /** 공공도서관만: 찾을 기준이 없어 버튼이 위치를 묻는다 */
+  needsOrigin?: boolean
   externalUrl?: string
   /** 사용 신호의 링크 종류(utils/beacon.ts). 요약 칸이라 from=sum이 함께 간다 */
   out?: OutKind
@@ -117,7 +119,8 @@ export function BookPanel({ isbn13, book, bookNotice, summary, notice = null, lo
         {/* 카드가 둘뿐이면(전자책) 넓은 화면에서도 두 칸 — 네 칸 격자에 두 장만 왼쪽에 몰리지 않게 */}
         <ul role="list" aria-label="읽는 방법 비교" className={`grid grid-cols-2 ${summary.length > 2 ? 'lg:grid-cols-4' : ''} gap-2.5 md:gap-3`}>
           {summary.map(item => {
-            const needsLocation = item.href === '#library' && location.needed && !location.granted
+            // 위치를 안 켰어도 내 도서관·기준 도서관으로 이미 찾은 결과가 있으면 목록으로 보낸다
+            const needsLocation = item.needsOrigin === true
             const busy = needsLocation ? location.loading : item.tone === 'loading'
             const actionClass = 'mt-auto min-h-11 inline-flex items-center justify-between gap-1 text-label md:text-meta font-semibold rounded-lg transition cursor-pointer ' +
               (needsLocation ? 'bg-primary text-white px-3 hover:bg-primary-dark' : 'text-ink-900 hover:text-primary')
@@ -138,7 +141,7 @@ export function BookPanel({ isbn13, book, bookNotice, summary, notice = null, lo
                   </a>
                 ) : (
                   <button type="button" disabled={busy} onClick={() => needsLocation ? location.onRequest() : onNavigate(item.href)} className={`${actionClass} disabled:opacity-50 disabled:cursor-wait`}>
-                    {needsLocation && location.loading ? '위치 확인 중' : item.action}
+                    {!needsLocation ? item.action : location.loading ? '위치 확인 중' : '내 위치로 찾기'}
                     {needsLocation ? <MapPinIcon size={15} className="shrink-0" /> : <ChevronRightIcon size={15} className="shrink-0" />}
                   </button>
                 )}

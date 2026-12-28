@@ -9,6 +9,8 @@ export interface SummaryValue {
   tone: SummaryTone
   /** 칸 아래 작은 글씨를 바꿀 때만 준다 */
   note?: string
+  /** 주변을 찾을 기준(위치·기준 도서관)이 아직 없다 — 카드 버튼이 목록 대신 위치를 묻는다 */
+  needsOrigin?: boolean
 }
 
 const PARTIAL = '일부 확인 못 함'

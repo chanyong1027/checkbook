@@ -397,7 +397,7 @@ export function LibrarySection({
       : summarizeLibraries(items.filter(i => i.state === 'AVAILABLE' || i.state === 'ON_LOAN'),
           items.filter(i => i.state === 'UNKNOWN'), items.length, '내 도서관엔 없음')
   } else if (!origin) {
-    summary = { value: '위치 필요', tone: 'neutral' }
+    summary = { value: '위치를 켜 주세요', tone: 'neutral', note: '도서관을 골라서 찾을 수도 있어요', needsOrigin: true }
   } else if (nearby.state.seen.length === 0) {
     // 아직 하나도 확인하지 못했으면 '없음'으로 단정하지 않는다
     summary = nearby.error ? { value: '불러오지 못함', tone: 'warn' }
@@ -412,7 +412,7 @@ export function LibrarySection({
   useEffect(() => {
     onSummaryChange(summary)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [summary.value, summary.tone, summary.note])
+  }, [summary.value, summary.tone, summary.note, summary.needsOrigin])
 
   return (
     <div>
